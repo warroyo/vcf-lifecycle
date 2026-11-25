@@ -231,6 +231,20 @@ def register_sddc(
         for f in found:
             counts[f["severity"]] = counts.get(f["severity"], 0) + 1
         wanted = {severity.upper()} if severity else {"ERROR", "WARNING"}
+        if guards.sddc_status(data.get("status")) == "COMPLETED_WITH_FAILURE" and not counts.get(
+            "ERROR"
+        ):
+            # Never report a failed run as clean because its findings sit somewhere unparsed.
+            found.insert(
+                0,
+                {
+                    "severity": "ERROR",
+                    "message": "SDDC Manager reports the precheck failed, but no findings were "
+                    "parsed. Open this precheck run in the SDDC Manager UI.",
+                    "remediation": "",
+                },
+            )
+            counts["ERROR"] = 1
         return {
             "run_id": run_id,
             "status": data.get("status"),

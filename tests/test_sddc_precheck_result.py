@@ -65,6 +65,14 @@ async def test_clean(mock, make_client):
     assert out["counts"] == {} and out["items"] == []
 
 
+async def test_failed_run_with_unparsed_findings_is_not_clean(mock, make_client):
+    mock.get(f"{SDDC}/system/check-sets/r1").mock(
+        return_value=httpx.Response(200, json={"status": "COMPLETED_WITH_FAILURE"})
+    )
+    out = await run(make_client)
+    assert out["errors"] == 1 and "no findings were parsed" in out["items"][0]["message"]
+
+
 async def test_input_validation_error_counts_as_error(mock, make_client):
     mock.get(f"{SDDC}/system/check-sets/r1").mock(
         return_value=httpx.Response(
