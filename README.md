@@ -19,6 +19,11 @@ NSX, vCenter, Supervisor and ESX are not handled.
 
 There are no retry or cancel tools.
 
+Each precheck and apply stops for approval in Claude Code. The prompt names the component,
+its current and target versions, and the plan:
+
+![Claude Code asking for approval before a SALT_RAAS precheck](docs/images/approval-prompt.png)
+
 ## Quick start
 
 ```bash
