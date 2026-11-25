@@ -19,6 +19,11 @@ at a time. Avi, NSX, vCenter, Supervisor and ESX are not handled yet.
 
 There are no retry or cancel tools.
 
+`fleet_wait` and `sddc_wait` run as MCP tasks, so the session stays free while an upgrade
+runs. Claude Code shows each one in `/tasks` with the current stage:
+
+![Claude Code showing fleet_wait as a running MCP task during a Fleet precheck](docs/images/fleet-wait-task.png)
+
 ## SDDC Manager phase
 
 After the management components, the skill moves to the SDDC Manager instance. Step 1 covers
