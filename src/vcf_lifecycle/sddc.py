@@ -1,0 +1,463 @@
+"""SDDC Manager tools (instance upgrades, step 1): reads, approval-gated writes, a wait task."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from datetime import timedelta
+from typing import Any
+
+import httpx
+from fastmcp import Context, FastMCP
+from fastmcp.dependencies import Progress
+from fastmcp.utilities.tasks import TaskConfig
+from mcp.types import InputRequiredResult
+
+from . import guards
+from .approval import approval
+from .client import SddcClient, SddcError
+
+
+def _brief_task(t: dict[str, Any]) -> dict[str, Any]:
+    return {
+        k: t.get(k)
+        for k in ("id", "name", "type", "status", "creationTimestamp", "completionTimestamp")
+    }
+
+
+def _flat_subtasks(task: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for s in task.get("subTasks", []) or []:
+        out.append(s)
+        out.extend(_flat_subtasks(s))
+    return out
+
+
+def _recent(task: dict[str, Any], limit: int = 5) -> dict[str, Any]:
+    subs = _flat_subtasks(task)
+    errors: list[str] = []
+    for owner in [task, *subs]:
+        for e in owner.get("errors", []) or []:
+            msg = str(e.get("message") or e.get("errorCode") or "")[:300]
+            if msg:
+                errors.append(msg)
+    return {
+        "recent_subtasks": [
+            {"name": str(s.get("name"))[:150], "status": s.get("status")} for s in subs[-limit:]
+        ],
+        "recent_errors": errors[-limit:],
+    }
+
+
+def _current_step(task: dict[str, Any]) -> str:
+    subs = _flat_subtasks(task)
+    for s in subs:
+        if not guards.sddc_is_terminal(s.get("status")) and guards.sddc_status(
+            s.get("status")
+        ) not in {"PENDING", "NOT_APPLICABLE"}:
+            return str(s.get("description") or s.get("name"))
+    if subs:
+        return str(subs[-1].get("description") or subs[-1].get("name"))
+    return "no sub-tasks yet"
+
+
+def register_sddc(
+    mcp: FastMCP,
+    get_client: Callable[[], SddcClient],
+    poll_interval: float = 30.0,
+    max_poll_failures: int = 60,
+) -> None:
+    # ---- read tools -------------------------------------------------------------------
+
+    @mcp.tool
+    async def sddc_domains() -> list[dict[str, Any]]:
+        """List SDDC Manager domains: id, name, type, status."""
+        return [
+            {k: d.get(k) for k in ("id", "name", "type", "status")}
+            for d in await get_client().domains()
+        ]
+
+    @mcp.tool
+    async def sddc_release(domain_id: str) -> dict[str, Any]:
+        """The target release planned for a domain (empty strings mean nothing is planned)."""
+        r = await get_client().release(domain_id)
+        return {
+            "domain_id": r.get("domainId", domain_id),
+            "target_version": r.get("targetVersion"),
+            "target_sddc_manager_version": r.get("targetSddcManagerVersion"),
+            "has_patches": bool(r.get("patches")),
+            "is_customized_bom": r.get("isCustomizedBom"),
+        }
+
+    @mcp.tool
+    async def sddc_upgrade_sequence(domain_id: str, target_version: str) -> list[dict[str, Any]]:
+        """Upgrade sequences SDDC Manager computes for a domain and target release."""
+        data = await get_client().get(
+            f"/upgradables/domains/{domain_id}/upgrade-sequences", targetVersion=target_version
+        )
+        sequences = data if isinstance(data, list) else data.get("elements", [])
+        return [
+            {
+                "sequence_type": s.get("sequenceType"),
+                "components": [
+                    {
+                        "type": c.get("type"),
+                        "version": c.get("version"),
+                        "order": c.get("applicabilityOrder"),
+                        "status": c.get("applicabilityStatus"),
+                    }
+                    for c in s.get("components", [])
+                ],
+            }
+            for s in sequences
+        ]
+
+    async def _upgradable_rows(c: SddcClient, domain_id: str, target: str) -> list[dict[str, Any]]:
+        bundles = {b.get("id"): b for b in await c.bundles()}
+        current = await c.current_versions()
+        rows = []
+        for u in await c.upgradables(domain_id, target):
+            b = bundles.get(u.get("bundleId"), {})
+            ctype = guards.sddc_bundle_type(b) if b else str(u.get("bundleType"))
+            comps = b.get("components") or [{}]
+            rows.append(
+                {
+                    "bundle_id": u.get("bundleId"),
+                    "component": ctype,
+                    # The bundle's own fromVersion is a placeholder; prefer the live version.
+                    "from_version": current.get(ctype, comps[0].get("fromVersion")),
+                    "to_version": guards.sddc_bundle_to_version(b) if b else None,
+                    "status": u.get("status"),
+                    "download_status": b.get("downloadStatus"),
+                }
+            )
+        return rows
+
+    @mcp.tool
+    async def sddc_upgradables(domain_id: str, target_version: str) -> list[dict[str, Any]]:
+        """Bundles SDDC Manager says can be applied next to a domain for a target release.
+
+        Joined with /bundles for the component type, versions and download status.
+        """
+        return await _upgradable_rows(get_client(), domain_id, target_version)
+
+    @mcp.tool
+    async def sddc_bundles(target_version: str | None = None) -> list[dict[str, Any]]:
+        """Bundles known to SDDC Manager: id, type, to version, downloadStatus.
+
+        With target_version (for example 9.1.2.0), only bundles that end at that release.
+        """
+        out = []
+        for b in await get_client().bundles():
+            to = guards.sddc_bundle_to_version(b)
+            if target_version and to != target_version and not to.startswith(target_version + "."):
+                continue
+            out.append(
+                {
+                    "id": b.get("id"),
+                    "type": guards.sddc_bundle_type(b),
+                    "to_version": to,
+                    "download_status": b.get("downloadStatus"),
+                }
+            )
+        return out
+
+    @mcp.tool
+    async def sddc_upgrades(limit: int = 10) -> list[dict[str, Any]]:
+        """SDDC Manager upgrades (id, status, bundleId, taskId), as the API lists them."""
+        return [
+            {k: u.get(k) for k in ("id", "status", "bundleId", "taskId", "resourceType")}
+            for u in (await get_client().upgrades())[:limit]
+        ]
+
+    @mcp.tool
+    async def sddc_task(task_id: str) -> dict[str, Any]:
+        """Top-level status of an SDDC Manager task plus its last few sub-tasks and errors.
+
+        Only the top-level status decides success or failure.
+        """
+        t = await get_client().task(task_id)
+        return {**_brief_task(t), "current_step": _current_step(t), **_recent(t)}
+
+    # ---- write tools ------------------------------------------------------------------
+
+    async def _lookup(c: SddcClient, domain_id: str) -> tuple[dict[str, Any] | None, str | None]:
+        domain = guards.sddc_find_domain(await c.domains(), domain_id)
+        if domain is None:
+            return None, f"Refused: {domain_id!r} is not a domain id known to SDDC Manager."
+        return domain, None
+
+    async def _confirm(ctx: Context, what: str, message: str) -> str | InputRequiredResult | None:
+        """None when approved; otherwise the tool's return value."""
+        decision = await approval(ctx, message)
+        if isinstance(decision, InputRequiredResult):
+            return decision
+        if decision != "accept":
+            return f"{what} not started: approval was not given ({decision}). Nothing was sent."
+        return None
+
+    def _started(what: str, resp: Any) -> str:
+        task_id = resp.get("id") if isinstance(resp, dict) else None
+        if not isinstance(task_id, str):
+            return f"{what} submitted, but no task id was found in the response: {resp}"
+        return f"{what} started. SDDC task id: {task_id}. Use sddc_wait to follow it."
+
+    @mcp.tool
+    async def sddc_plan(
+        domain_id: str, target_version: str, ctx: Context
+    ) -> str | InputRequiredResult:
+        """Plan a domain to a target VCF release (no custom patches) after the user approves.
+
+        Planning creates no task; check the result with sddc_release.
+        """
+        c = get_client()
+        try:
+            domain, refusal = await _lookup(c, domain_id)
+            if refusal:
+                return refusal
+            assert domain is not None
+            release = await c.release(domain_id)
+            refusal = guards.sddc_no_custom_bom(release)
+            if refusal:
+                return refusal
+            planned = guards.sddc_planned_target(release)
+            if planned == target_version:
+                return f"Domain {domain.get('name')} is already planned to {planned}. Nothing sent."
+            if planned:
+                return (
+                    f"Refused: domain {domain.get('name')} is already planned to {planned}, "
+                    f"not {target_version}. Changing a plan is the user's call in the SDDC "
+                    "Manager UI."
+                )
+            refusal = guards.sddc_nothing_running(await c.tasks(), await c.upgrades())
+            if refusal:
+                return refusal
+            refusal = guards.sddc_target_offered(await c.future_releases(domain_id), target_version)
+            if refusal:
+                return refusal
+            current = await c.current_release(domain_id)
+            stop = await _confirm(
+                ctx,
+                "plan",
+                f"Approve planning domain {domain.get('name')} (id {domain_id}) to a new "
+                f"release?\nComponent: VCF release plan\n"
+                f"Current version: {current}\nTarget version: {target_version}",
+            )
+            if stop is not None:
+                return stop
+            await c.patch(f"/releases/domains/{domain_id}", {"targetVersion": target_version})
+            after = await c.release(domain_id)
+        except SddcError as e:
+            return f"SDDC Manager error: {e}"
+        return (
+            f"Planned domain {domain.get('name')} to {target_version}. SDDC Manager now reports "
+            f"target {after.get('targetVersion') or 'empty'}. No task was created."
+        )
+
+    @mcp.tool
+    async def sddc_download(bundle_id: str, ctx: Context) -> str | InputRequiredResult:
+        """Download one bundle now after the user approves. Returns the SDDC task id."""
+        c = get_client()
+        try:
+            bundle = next((b for b in await c.bundles() if b.get("id") == bundle_id), None)
+            if bundle is None:
+                return f"Refused: {bundle_id!r} is not a bundle id known to SDDC Manager."
+            refusal = guards.sddc_download_allowed(bundle)
+            if refusal:
+                return refusal
+            ctype = guards.sddc_bundle_type(bundle)
+            current = (await c.current_versions()).get(ctype, "see the SDDC Manager UI")
+            stop = await _confirm(
+                ctx,
+                "download",
+                f"Approve download of the {ctype} bundle (id {bundle_id})?\n"
+                "Domain: any (bundles are shared by all domains)\n"
+                f"Current version: {current}\n"
+                f"Target version: {guards.sddc_bundle_to_version(bundle)}",
+            )
+            if stop is not None:
+                return stop
+            resp = await c.patch(
+                f"/bundles/{bundle_id}", {"bundleDownloadSpec": {"downloadNow": True}}
+            )
+        except SddcError as e:
+            return f"SDDC Manager error: {e}"
+        return _started(f"download of {ctype} bundle {bundle_id}", resp)
+
+    @mcp.tool
+    async def sddc_precheck(domain_id: str, ctx: Context) -> str | InputRequiredResult:
+        """Run the SDDC Manager upgrade precheck for the planned target after the user approves.
+
+        Returns the SDDC task id.
+        """
+        c = get_client()
+        try:
+            domain, refusal = await _lookup(c, domain_id)
+            if refusal:
+                return refusal
+            assert domain is not None
+            target = guards.sddc_planned_target(await c.release(domain_id))
+            if target is None:
+                return (
+                    f"Refused: domain {domain.get('name')} has no planned target release. "
+                    "Run sddc_plan first."
+                )
+            query = await c.post(
+                "/system/check-sets/queries",
+                {
+                    "checkSetType": "UPGRADE",
+                    "domains": [
+                        {
+                            "domainId": domain_id,
+                            "resources": [
+                                {"resourceType": "SDDC_MANAGER", "resourceTargetVersion": target}
+                            ],
+                        }
+                    ],
+                },
+            )
+            res = next(
+                (
+                    r
+                    for r in query.get("resources", [])
+                    if r.get("resourceType") == guards.SDDC_MANAGER and r.get("checkSets")
+                ),
+                None,
+            )
+            if res is None:
+                return (
+                    f"Refused: SDDC Manager offers no upgrade check sets for SDDC Manager in "
+                    f"domain {domain.get('name')} at {target}."
+                )
+            stop = await _confirm(
+                ctx,
+                "precheck",
+                f"Approve the upgrade precheck of SDDC Manager in domain {domain.get('name')} "
+                f"(id {domain_id})?\nComponent: SDDC_MANAGER (resource id {res.get('resourceId')})\n"
+                f"Current version: {res.get('resourceVersion')}\nTarget version: {target}\n"
+                f"Check-set query: {query.get('queryId')}",
+            )
+            if stop is not None:
+                return stop
+            resp = await c.post(
+                "/system/check-sets",
+                {
+                    "queryId": query.get("queryId"),
+                    "resources": [
+                        {
+                            "resourceName": res.get("resourceName"),
+                            "resourceId": res.get("resourceId"),
+                            "resourceType": res.get("resourceType"),
+                            "domain": res.get("domain"),
+                            "checkSets": [
+                                {"checkSetId": cs.get("checkSetId")} for cs in res["checkSets"]
+                            ],
+                        }
+                    ],
+                    "metadata": {"targetVersion": target},
+                },
+            )
+        except SddcError as e:
+            return f"SDDC Manager error: {e}"
+        return _started(f"precheck of SDDC Manager in domain {domain.get('name')}", resp)
+
+    @mcp.tool
+    async def sddc_upgrade(
+        domain_id: str, bundle_id: str, ctx: Context
+    ) -> str | InputRequiredResult:
+        """Upgrade the SDDC Manager component of a domain with one bundle after approval.
+
+        Returns the SDDC task id. Only SDDC Manager bundles are supported.
+        """
+        c = get_client()
+        try:
+            domain, refusal = await _lookup(c, domain_id)
+            if refusal:
+                return refusal
+            assert domain is not None
+            refusal = guards.sddc_nothing_running(await c.tasks(), await c.upgrades())
+            if refusal:
+                return refusal
+            release = await c.release(domain_id)
+            target = guards.sddc_planned_target(release)
+            if target is None:
+                return (
+                    f"Refused: domain {domain.get('name')} has no planned target release. "
+                    "Run sddc_plan first."
+                )
+            refusal = guards.sddc_no_custom_bom(release)
+            if refusal:
+                return refusal
+            bundle, refusal = guards.sddc_upgrade_bundle(
+                await c.upgradables(domain_id, target),
+                await c.bundles(),
+                bundle_id,
+                domain_id,
+                target,
+            )
+            if refusal:
+                return refusal
+            assert bundle is not None
+            current = (await c.current_versions()).get(guards.SDDC_MANAGER, "unknown")
+            stop = await _confirm(
+                ctx,
+                "upgrade",
+                f"Approve upgrade of SDDC Manager in domain {domain.get('name')} "
+                f"(id {domain_id})?\nCurrent version: {current}\n"
+                f"Target version: {guards.sddc_bundle_to_version(bundle)}\n"
+                f"Bundle: {bundle_id}",
+            )
+            if stop is not None:
+                return stop
+            resp = await c.post(
+                "/upgrades",
+                {
+                    "bundleId": bundle_id,
+                    "resourceType": "DOMAIN",
+                    "resourceUpgradeSpecs": [{"resourceId": domain_id, "upgradeNow": True}],
+                },
+            )
+        except SddcError as e:
+            return f"SDDC Manager error: {e}"
+        return _started(f"SDDC Manager upgrade in domain {domain.get('name')}", resp)
+
+    # ---- long-running task ------------------------------------------------------------
+
+    @mcp.tool(task=TaskConfig(mode="optional", poll_interval=timedelta(seconds=30)))
+    async def sddc_wait(task_id: str, progress: Progress = Progress()) -> dict[str, Any]:  # noqa: B008
+        """Poll an SDDC Manager task until it reaches a terminal status; return the final status.
+
+        The SDDC Manager upgrade restarts SDDC Manager's own services, so connection errors,
+        5xx and 401 are tolerated for about 30 minutes (60 consecutive failures).
+        """
+        c = get_client()
+        failures = 0
+        while True:
+            try:
+                t = await c.task(task_id)
+                failures = 0
+            except (SddcError, httpx.TransportError) as e:
+                status = e.status if isinstance(e, SddcError) else None
+                if status is not None and status < 500 and status != 401:
+                    return {"task_id": task_id, "status": "UNKNOWN", "error": str(e)}
+                failures += 1
+                await progress.set_message(
+                    f"SDDC Manager unavailable ({failures}/{max_poll_failures})"
+                )
+                if failures >= max_poll_failures:
+                    return {
+                        "task_id": task_id,
+                        "status": "UNKNOWN",
+                        "error": f"gave up after {failures} consecutive errors: {e}",
+                    }
+                await asyncio.sleep(poll_interval)
+                continue
+            status = t.get("status")
+            if guards.sddc_is_terminal(status):
+                await progress.set_message(f"{t.get('name')}: {status}")
+                out = {**_brief_task(t), "summary": f"{t.get('name')} finished {status}."}
+                if guards.sddc_status(status) != "SUCCESSFUL":
+                    out.update(_recent(t))
+                return out
+            await progress.set_message(f"{t.get('name')}: {status} - {_current_step(t)}")
+            await asyncio.sleep(poll_interval)

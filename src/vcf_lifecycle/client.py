@@ -157,6 +157,11 @@ class SddcClient:
     async def release(self, domain_id: str) -> dict[str, Any]:
         return await self.get(f"/releases/domains/{domain_id}")
 
+    async def current_release(self, domain_id: str) -> str:
+        data = await self.get("/releases", domainId=domain_id)
+        elements = data.get("elements", [])
+        return str(elements[0].get("version")) if elements else "unknown"
+
     async def future_releases(self, domain_id: str) -> list[dict[str, Any]]:
         return (await self.get(f"/releases/domains/{domain_id}/future-releases")).get(
             "elements", []

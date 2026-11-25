@@ -18,12 +18,13 @@ from mcp.types import InputRequiredResult
 
 from . import guards
 from .approval import approval
-from .client import FleetClient, FleetError
-from .config import Settings
+from .client import FleetClient, FleetError, SddcClient
+from .config import SddcSettings, Settings
+from .sddc import register_sddc
 
 INSTRUCTIONS = (
-    "Drives VMware Cloud Foundation 9.1 management-component upgrades through the Fleet LCM "
-    "API, one component at a time. The `vcf-upgrade` skill is the workflow: follow it. "
+    "Drives VMware Cloud Foundation 9.1 upgrades one component at a time: management components "
+    "through the Fleet LCM API, then SDDC Manager through the SDDC Manager API. The `vcf-upgrade` skill is the workflow: follow it. "
     "Write tools ask the user for approval and refuse unsafe requests."
 )
 
@@ -82,6 +83,9 @@ def build_server(
     client: FleetClient | None = None,
     poll_interval: float = 30.0,
     max_poll_failures: int = 15,
+    sddc_client: SddcClient | None = None,
+    sddc_poll_interval: float = 30.0,
+    sddc_max_poll_failures: int = 60,
 ) -> FastMCP:
     os.environ.setdefault("FASTMCP_DOCKET_EXECUTION_TTL", "PT24H")
 
@@ -93,6 +97,15 @@ def build_server(
         if "c" not in holder:
             holder["c"] = FleetClient(Settings.from_env())
         return holder["c"]
+
+    sddc_holder: dict[str, SddcClient] = {}
+    if sddc_client is not None:
+        sddc_holder["c"] = sddc_client
+
+    def sddc() -> SddcClient:
+        if "c" not in sddc_holder:
+            sddc_holder["c"] = SddcClient(SddcSettings.from_env())
+        return sddc_holder["c"]
 
     mcp = FastMCP("vcf-lifecycle", instructions=INSTRUCTIONS)
     mcp.add_extension(TasksExtension())
@@ -313,6 +326,8 @@ def build_server(
                 return out
             await progress.set_message(f"{t.get('name')}: {status} - {_current_stage(t)}")
             await asyncio.sleep(poll_interval)
+
+    register_sddc(mcp, sddc, sddc_poll_interval, sddc_max_poll_failures)
 
     return mcp
 
