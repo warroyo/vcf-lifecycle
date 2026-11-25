@@ -1,0 +1,28 @@
+[project]
+name = "vcf-lifecycle"
+version = "0.1.0"
+description = "MCP server that drives VCF 9.1 management-component upgrades through the Fleet LCM API, one component at a time."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["fastmcp[tasks]>=4.2", "httpx"]
+
+[project.scripts]
+vcf-lifecycle = "vcf_lifecycle.server:main"
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "respx", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vcf_lifecycle"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
