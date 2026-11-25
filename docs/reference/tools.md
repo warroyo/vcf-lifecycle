@@ -12,6 +12,21 @@
 | `fleet_tasks(limit=10)` | recent tasks: id, name, status, createTime |
 | `vsp_health()` | VSP status and node summary. Run before and after each management step. |
 
+## Read (SDDC Manager)
+
+| Tool | Returns |
+| - | - |
+| `sddc_domains()` | id, name, type, status of each domain |
+| `sddc_release(domain_id)` | planned target version (empty when nothing is planned) |
+| `sddc_upgrade_sequence(domain_id, target_version)` | the sequences SDDC Manager computes, with each component's order and status |
+| `sddc_upgradables(domain_id, target_version)` | next bundle(s): bundle id, component type, from and to version, status, download status (joined from `/bundles`) |
+| `sddc_bundles(target_version=None)` | id, type, to version, download status; filtered to bundles ending at the release when given |
+| `sddc_upgrades(limit=10)` | upgrade id, status, bundle id, task id |
+| `sddc_task(task_id)` | top-level status, current step, last few sub-tasks and error messages |
+
+For SDDC Manager bundles `from_version` is the live version from `/sddc-managers`; the
+bundle's own `fromVersion` is a placeholder.
+
 ## Write (ask for approval first)
 
 `fleet_precheck(plan_id, component_id)` and `fleet_apply(plan_id, component_id)` send
@@ -28,12 +43,49 @@ Refusals, checked before asking for approval:
 
 Declining or cancelling the approval sends nothing.
 
+## Write (SDDC Manager, ask for approval first)
+
+Each approval names the domain, component, current and target version, and the id involved.
+Declining or cancelling sends nothing. Each tool returns the SDDC task id, except
+`sddc_plan`, which creates no task.
+
+| Tool | Request | Body |
+| - | - | - |
+| `sddc_plan(domain_id, target_version)` | `PATCH /v1/releases/domains/{domainId}` | `{"targetVersion": ...}` |
+| `sddc_download(bundle_id)` | `PATCH /v1/bundles/{id}` | `{"bundleDownloadSpec": {"downloadNow": true}}` |
+| `sddc_precheck(domain_id)` | `POST /v1/system/check-sets/queries`, then `POST /v1/system/check-sets` | query: `{"checkSetType": "UPGRADE", "domains": [{"domainId", "resources": [{"resourceType": "SDDC_MANAGER", "resourceTargetVersion"}]}]}`; run: `queryId`, the SDDC Manager resource with all its offered `checkSets`, `metadata.targetVersion` |
+| `sddc_upgrade(domain_id, bundle_id)` | `POST /v1/upgrades` | `{"bundleId", "resourceType": "DOMAIN", "resourceUpgradeSpecs": [{"resourceId": domain_id, "upgradeNow": true}]}` |
+
+Custom patches are never sent. Refusals, checked before asking for approval:
+
+- `sddc_plan`: the domain's plan has custom patches; the domain is already planned to a
+  different version (changing a plan is done in the SDDC Manager UI; the same version is a
+  no-op); an upgrade or task is running; the version is not in
+  `/releases/domains/{id}/future-releases` or is not applicable.
+- `sddc_download`: the bundle is unknown, already SUCCESSFUL, or IN_PROGRESS or SCHEDULED.
+- `sddc_precheck`: the domain has no planned target, or SDDC Manager offers no check sets
+  for the SDDC Manager resource.
+- `sddc_upgrade`, in order: an upgrade or task is not in a terminal status; the domain has
+  no planned target; the bundle is not in `upgradables` for the domain and target, or is
+  not AVAILABLE (this enforces SDDC Manager's order); the bundle is not an SDDC_MANAGER
+  bundle ("NSX, vCenter and ESX upgrades are not supported yet"); the bundle's download
+  status is not SUCCESSFUL.
+
+Status values are compared case-insensitively with spaces as underscores, because SDDC
+Manager returns both `Successful` and `SUCCESSFUL`. Terminal: SUCCESSFUL, FAILED,
+CANCELLED, COMPLETED_WITH_WARNING, SKIPPED, TIMED_OUT.
+
 ## Task
 
 `fleet_wait(task_id)` polls `GET /tasks/{id}` until SUCCEEDED, FAILED or another terminal
 status, reporting the current stage as progress. It gives up after 15 consecutive errors
 (5xx or connection failures) and returns status `UNKNOWN`. Only the top-level task status
 counts; failed stages inside a task can recover.
+
+`sddc_wait(task_id)` does the same for `GET /v1/tasks/{id}`. It gives up after 60
+consecutive errors (connection failures, 5xx, or 401 after a re-login), about 30 minutes,
+because the SDDC Manager upgrade restarts SDDC Manager. A 404 or other 4xx ends it at once
+with status `UNKNOWN`. For anything but SUCCESSFUL it returns the last sub-tasks and errors.
 
 ## Configuration
 
@@ -42,5 +94,8 @@ counts; failed stages inside a task can recover.
 | `VCF_FLEET_LCM_HOST` | none | Fleet LCM base URL |
 | `VCF_USERNAME` | `admin@vsp.local` | Token request user |
 | `VCF_PASSWORD` | none | Token request password |
-| `VCF_CA_FILE` | none | CA bundle for TLS verification |
-| `VCF_INSECURE` | `false` | `true` skips TLS verification |
+| `VCF_SDDC_MANAGER_HOST` | none | SDDC Manager base URL |
+| `VCF_SDDC_USERNAME` | none | `POST /v1/tokens` user |
+| `VCF_SDDC_PASSWORD` | none | `POST /v1/tokens` password |
+| `VCF_CA_FILE` | none | CA bundle for TLS verification (both APIs) |
+| `VCF_INSECURE` | `false` | `true` skips TLS verification (both APIs) |

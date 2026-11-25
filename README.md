@@ -1,8 +1,8 @@
 # vcf-lifecycle
 
 An MCP server that drives VMware Cloud Foundation 9.1 management-component upgrades through
-the Fleet LCM API, one component at a time. v1 covers Fleet LCM only: Avi, SDDC Manager,
-NSX, vCenter, Supervisor and ESX are not handled.
+the Fleet LCM API, then upgrades SDDC Manager through the SDDC Manager API, one component
+at a time. Avi, NSX, vCenter, Supervisor and ESX are not handled yet.
 
 ## How it works
 
@@ -18,6 +18,27 @@ NSX, vCenter, Supervisor and ESX are not handled.
   the order your Upgrade Planner export lists them.
 
 There are no retry or cancel tools.
+
+## SDDC Manager phase
+
+After the management components, the skill moves to the SDDC Manager instance. Step 1 covers
+the SDDC Manager component only:
+
+- `sddc_plan` sets a domain's target release (no custom patches). It refuses when an upgrade
+  or task is running, when the domain is already planned to a different version, or when
+  SDDC Manager does not offer the version.
+- `sddc_download`, `sddc_precheck` and `sddc_upgrade` each ask for approval, then return the
+  SDDC task id. `sddc_upgrade` refuses unless the bundle is the one SDDC Manager says is
+  next, is downloaded, and is the SDDC Manager bundle.
+- `sddc_wait` polls an SDDC task. The upgrade restarts SDDC Manager, so it tolerates
+  connection errors, 5xx and 401 for about 30 minutes before giving up.
+- Read tools: `sddc_domains`, `sddc_release`, `sddc_upgrade_sequence`, `sddc_upgradables`,
+  `sddc_bundles`, `sddc_upgrades`, `sddc_task`.
+
+Set `VCF_SDDC_MANAGER_HOST`, `VCF_SDDC_USERNAME` and `VCF_SDDC_PASSWORD`. Export the
+password in the shell that starts Claude Code, as with `VCF_PASSWORD`; do not pass it with
+`claude mcp add -e`. `VCF_CA_FILE` and `VCF_INSECURE` apply to both APIs. With no SDDC host
+set, the `sddc_*` tools return a clear error and the Fleet tools keep working.
 
 Each precheck and apply stops for approval in Claude Code. The prompt names the component,
 its current and target versions, and the plan:
@@ -50,6 +71,7 @@ cp .env.example .env && source scripts/load-env.sh
 uv run pytest
 uv run ruff check
 uv run python scripts/smoke-readonly.py   # live, GET requests only
+uv run python scripts/smoke-sddc-readonly.py   # live SDDC Manager: login and GETs only
 ```
 
 Tests mock all HTTP. Task state is kept in memory with a 24 hour TTL
