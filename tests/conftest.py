@@ -4,8 +4,8 @@ import respx
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 
-from vcf_lifecycle.client import FleetClient
-from vcf_lifecycle.config import Settings
+from vcf_lifecycle.client import FleetClient, SddcClient
+from vcf_lifecycle.config import SddcSettings, Settings
 from vcf_lifecycle.server import build_server
 
 HOST = "https://fleet.test"
@@ -31,6 +31,10 @@ PLAN = {
         }
     },
 }
+SDDC_HOST = "https://sddc.test"
+SDDC = f"{SDDC_HOST}/v1"
+DOMAIN = "dom-1"
+BUNDLE = "bun-1"
 IDLE_TASKS = {"elements": [{"id": "t0", "name": "X", "status": "SUCCEEDED"}]}
 
 
@@ -40,8 +44,16 @@ def settings():
 
 
 @pytest.fixture
+def sddc_settings():
+    return SddcSettings(host=SDDC_HOST, username="svc", password="pw", insecure=True)
+
+
+@pytest.fixture
 def mock():
     with respx.mock(assert_all_called=False) as m:
+        m.post(f"{SDDC}/tokens").mock(
+            return_value=httpx.Response(200, json={"accessToken": "stok", "refreshToken": "r"})
+        )
         m.post(f"{HOST}/api/v1/identity/token").mock(
             return_value=httpx.Response(200, json={"access_token": "tok"})
         )
@@ -54,8 +66,20 @@ def fleet(settings, mock):
 
 
 @pytest.fixture
-def server(fleet):
-    return build_server(fleet, poll_interval=0.001, max_poll_failures=4)
+def sddc(sddc_settings, mock):
+    return SddcClient(sddc_settings)
+
+
+@pytest.fixture
+def server(fleet, sddc):
+    return build_server(
+        fleet,
+        poll_interval=0.001,
+        max_poll_failures=4,
+        sddc_client=sddc,
+        sddc_poll_interval=0.001,
+        sddc_max_poll_failures=5,
+    )
 
 
 def approve(action="accept"):
