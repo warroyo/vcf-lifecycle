@@ -62,10 +62,9 @@ def approve(action="accept"):
     async def handler(message, response_type, params, context):
         if action != "accept":
             return ElicitResult(action=action)
-        # legacy bool elicitation is wrapped as {"value": ...}; the modern schema uses "approve"
+        # legacy bool elicitation is wrapped as {"value": ...}; the modern form has no fields
         props = (params.requested_schema or {}).get("properties", {})
-        key = "approve" if "approve" in props else "value"
-        return ElicitResult(action=action, content={key: True})
+        return ElicitResult(action=action, content={"value": True} if props else {})
 
     return handler
 

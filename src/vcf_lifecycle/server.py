@@ -221,20 +221,14 @@ def build_server(
                     method="elicitation/create",
                     params=ElicitRequestFormParams(
                         message=message,
-                        requested_schema={
-                            "type": "object",
-                            "properties": {"approve": {"type": "boolean", "title": "Approve"}},
-                            "required": ["approve"],
-                        },
+                        # No fields: the client shows only Accept / Decline.
+                        requested_schema={"type": "object", "properties": {}},
                     ),
                 )
                 return InputRequiredResult(
                     result_type="input_required", input_requests={"approve": req}
                 )
-            answer = responses["approve"]
-            if answer.action != "accept":
-                return answer.action
-            return "accept" if (answer.content or {}).get("approve") is True else "decline"
+            return responses["approve"].action
         result = await ctx.elicit(
             message,
             response_type=bool,
