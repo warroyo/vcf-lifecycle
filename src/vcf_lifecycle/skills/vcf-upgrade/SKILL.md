@@ -34,9 +34,12 @@ components only.
    stop and list it back to the user as not handled yet.
 3. **Per component, strictly in this order:**
    `sddc_download` (only if the download status is not SUCCESSFUL) -> `sddc_wait` ->
-   `sddc_precheck` -> `sddc_wait` -> `sddc_upgrade` -> `sddc_wait` -> report the result
+   `sddc_precheck` -> `sddc_wait` -> `sddc_precheck_result` -> `sddc_upgrade` -> `sddc_wait` -> report the result
    to the user. Each write tool returns an SDDC task id; pass it to `sddc_wait`. The
    upgrade restarts SDDC Manager, so `sddc_wait` can take a long while; that is expected.
+   A SUCCESSFUL precheck task does not mean the checks passed: call `sddc_precheck_result`
+   with the same id. Any ERROR means stop and report it. A WARNING: report it and ask the
+   user before `sddc_upgrade`.
    `sddc_plan` creates no task, so there is nothing to wait for; check it with `sddc_release`.
 
 Rules:

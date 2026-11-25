@@ -21,6 +21,7 @@ EXPECTED = {
     "sddc_bundles",
     "sddc_upgrades",
     "sddc_task",
+    "sddc_precheck_result",
     "sddc_plan",
     "sddc_download",
     "sddc_precheck",

@@ -24,6 +24,8 @@
 | `sddc_upgrades(limit=10)` | upgrade id, status, bundle id, task id |
 | `sddc_task(task_id)` | top-level status, current step, last few sub-tasks and error messages |
 
+| `sddc_precheck_result(run_id, severity=None)` | `GET /v1/system/check-sets/{runId}?includeSummary=true`: status, counts per severity, first 20 ERROR and WARNING items (message and remediation, 300 characters each) |
+
 For SDDC Manager bundles `from_version` is the live version from `/sddc-managers`; the
 bundle's own `fromVersion` is a placeholder.
 
@@ -55,6 +57,13 @@ Declining or cancelling sends nothing. Each tool returns the SDDC task id, excep
 | `sddc_download(bundle_id)` | `PATCH /v1/bundles/{id}` | `{"bundleDownloadSpec": {"downloadNow": true}}` |
 | `sddc_precheck(domain_id)` | `POST /v1/system/check-sets/queries`, then `POST /v1/system/check-sets` | query: `{"checkSetType": "UPGRADE", "domains": [{"domainId", "resources": [{"resourceType": "SDDC_MANAGER", "resourceTargetVersion"}]}]}`; run: `queryId`, the SDDC Manager resource with all its offered `checkSets`, `metadata.targetVersion` |
 | `sddc_upgrade(domain_id, bundle_id)` | `POST /v1/upgrades` | `{"bundleId", "resourceType": "DOMAIN", "resourceUpgradeSpecs": [{"resourceId": domain_id, "upgradeNow": true}]}` |
+
+`runId` is the id of the Task that `POST /v1/system/check-sets` returns (the spec calls it the
+"UUID of the task"), so `sddc_precheck` returns one id to use for both `sddc_wait` and
+`sddc_precheck_result`. A SUCCESSFUL task does not mean the checks passed: read the result.
+Findings are collected from `validationResult` and `inputValidationErrors` (notifications with
+`severity` ERROR, WARNING or INFO; a bare error counts as ERROR) and from
+`presentedArtifactsMap`.
 
 Custom patches are never sent. Refusals, checked before asking for approval:
 

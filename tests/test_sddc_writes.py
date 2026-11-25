@@ -112,7 +112,7 @@ async def test_download_sends_download_now(mock, make_client, mode):
 async def test_precheck_runs_selected_check_sets(mock, make_client, mode):
     routes = setup(mock)
     text = await call(make_client, "sddc_precheck", {"domain_id": DOMAIN}, mode=mode)
-    assert "task-p" in text
+    assert "task-p" in text and "run id" in text
     assert json.loads(routes["precheck"].calls[0].request.content) == {
         "queryId": "q-1",
         "resources": [

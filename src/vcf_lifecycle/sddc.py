@@ -61,6 +61,38 @@ def _current_step(task: dict[str, Any]) -> str:
     return "no sub-tasks yet"
 
 
+def _findings(node: Any, out: list[dict[str, Any]]) -> None:
+    """Collect precheck findings. A ValidationNotification has severity + message; an Error
+    (validationResult, nestedErrors) carries them in `notifications`, or is itself an ERROR."""
+    if isinstance(node, list):
+        for n in node:
+            _findings(n, out)
+    elif isinstance(node, dict):
+        if node.get("severity") and node.get("message"):
+            rems = node.get("remediations") or []
+            out.append(
+                {
+                    "severity": str(node["severity"]).upper(),
+                    "message": str(node["message"])[:300],
+                    "remediation": "; ".join(str(r.get("message")) for r in rems)[:300],
+                }
+            )
+            return
+        for key in ("notifications", "nestedErrors", "causes"):
+            _findings(node.get(key), out)
+        bare = not node.get("notifications") and not node.get("nestedErrors")
+        if node.get("message") and bare and ("errorCode" in node or "errorType" in node):
+            out.append(
+                {
+                    "severity": "ERROR",
+                    "message": str(node["message"])[:300],
+                    "remediation": str(node.get("remediationMessage") or "")[:300],
+                }
+            )
+        for key in ("presentedArtifactsMap", "childEntities", "properties"):
+            _findings(node.get(key), out)
+
+
 def register_sddc(
     mcp: FastMCP,
     get_client: Callable[[], SddcClient],
@@ -178,6 +210,36 @@ def register_sddc(
         """
         t = await get_client().task(task_id)
         return {**_brief_task(t), "current_step": _current_step(t), **_recent(t)}
+
+    @mcp.tool
+    async def sddc_precheck_result(run_id: str, severity: str | None = None) -> dict[str, Any]:
+        """Result of a precheck run (the run id sddc_precheck returned): status, counts per
+        severity, and the first 20 ERROR and WARNING items with remediation.
+
+        A SUCCESSFUL precheck task does not mean the checks passed; read this. Any ERROR
+        means stop. severity (ERROR, WARNING, INFO) narrows the items listed.
+        """
+        params: dict[str, Any] = {"includeSummary": "true"}
+        if severity:
+            params["severity"] = severity.upper()
+        data = await get_client().get(f"/system/check-sets/{run_id}", **params)
+        found: list[dict[str, Any]] = []
+        _findings(data.get("validationResult"), found)
+        _findings(data.get("inputValidationErrors"), found)
+        _findings(data.get("presentedArtifactsMap"), found)
+        counts: dict[str, int] = {}
+        for f in found:
+            counts[f["severity"]] = counts.get(f["severity"], 0) + 1
+        wanted = {severity.upper()} if severity else {"ERROR", "WARNING"}
+        return {
+            "run_id": run_id,
+            "status": data.get("status"),
+            "completed": data.get("completionTimestamp"),
+            "counts": counts,
+            "errors": counts.get("ERROR", 0),
+            "warnings": counts.get("WARNING", 0),
+            "items": [f for f in found if f["severity"] in wanted][:20],
+        }
 
     # ---- write tools ------------------------------------------------------------------
 
@@ -359,7 +421,15 @@ def register_sddc(
             )
         except SddcError as e:
             return f"SDDC Manager error: {e}"
-        return _started(f"precheck of SDDC Manager in domain {domain.get('name')}", resp)
+        out = _started(f"precheck of SDDC Manager in domain {domain.get('name')}", resp)
+        run_id = resp.get("id") if isinstance(resp, dict) else None
+        if run_id:
+            out += (
+                f" The run id is the same value ({run_id}): pass it to sddc_wait as the task id, "
+                "then to sddc_precheck_result as the run id. A SUCCESSFUL task does not mean "
+                "the checks passed."
+            )
+        return out
 
     @mcp.tool
     async def sddc_upgrade(
