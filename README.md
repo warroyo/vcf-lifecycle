@@ -46,9 +46,10 @@ password in the shell that starts Claude Code, as with `VCF_PASSWORD`; do not pa
 set, the `sddc_*` tools return a clear error and the Fleet tools keep working.
 
 Each precheck and apply stops for approval in Claude Code. The prompt names the component,
-its current and target versions, and the plan:
+its current and target versions, and the plan. Accept sends the call; Decline or Esc sends
+nothing:
 
-![Claude Code asking for approval before a SALT_RAAS precheck](docs/images/approval-prompt.png)
+![Claude Code asking for approval before applying the VCF_SDDC_LCM upgrade](docs/images/approval-prompt.png)
 
 ## Approvals outside the terminal
 
