@@ -25,10 +25,12 @@ There are no retry or cancel tools.
 uv tool install .
 claude mcp add vcf-lifecycle \
   -e VCF_FLEET_LCM_HOST=https://fleetlcm.example.com \
-  -e VCF_PASSWORD=... \
   -e VCF_CA_FILE=/path/to/ca.pem \
   -- vcf-lifecycle
 ```
+
+Export `VCF_PASSWORD` in the shell that starts Claude Code; the server inherits it.
+Passing it with `claude mcp add -e` would store it in plain text in `~/.claude.json`.
 
 Set `VCF_INSECURE=true` instead of `VCF_CA_FILE` to skip TLS verification (lab only).
 `VCF_USERNAME` defaults to `admin@vsp.local`.
