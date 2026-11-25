@@ -23,7 +23,8 @@ async def test_lists_tools_and_skills(server):
         skills = await c.list_skills()
         assert any("vcf-upgrade" in str(s.uri) for s in skills)
         skill = await c.read_skill("skill://vcf-upgrade/SKILL.md")
-        assert "references/upgrade-order.md" in skill.files
+        body = skill.files["SKILL.md"]
+        assert "Do not reorder" in (body.decode() if isinstance(body, bytes) else body)
 
 
 async def test_read_tools(mock, server):

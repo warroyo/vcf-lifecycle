@@ -1,18 +1,18 @@
 ---
 name: vcf-upgrade
-description: Upgrade VCF 9.x management components (Fleet LCM) one at a time, starting from a pasted VCF Upgrade Planner text export or a target VCF version. Use when asked to plan or run a VCF 9.1 management upgrade.
+description: Upgrade VCF 9.x management components (Fleet LCM) one at a time, following a pasted VCF Upgrade Planner text export. Use when asked to plan or run a VCF 9.1 management upgrade.
 ---
 
 # VCF management upgrade
 
-1. **Input.** The user pastes the Upgrade Planner text export. Extract the target VCF
-   version and the listed management components. If there is no paste, ask for it or for
-   the target version. Only Fleet LCM (management) components are in scope. Anything else in
-   the plan (Avi, SDDC Manager, NSX, vCenter, Supervisor, ESX) is not handled by this
-   server: list those back to the user as not handled.
+1. **Input.** The user pastes the Upgrade Planner text export. If there is no paste, ask for
+   it; do not work out an order yourself. Extract the target VCF version and the steps in
+   the order the export lists them. Only Fleet LCM (management) components are in scope.
+   Anything else in the plan (Avi, SDDC Manager, NSX, vCenter, Supervisor, ESX) is not
+   handled by this server: list those back to the user as not handled.
 2. **Map.** Call `fleet_plans` and `fleet_components` to find the plan and the component
    ids. Skip components already at the target version.
-3. **Order.** Sequence the remaining components as in `references/upgrade-order.md`.
+3. **Order.** Run the components in the order the export lists them. Do not reorder.
 4. **Per component, strictly in this order:**
    `vsp_health` -> `fleet_precheck` -> `fleet_wait` -> `fleet_apply` -> `fleet_wait` ->
    `vsp_health` -> report the result to the user.

@@ -14,8 +14,8 @@ NSX, vCenter, Supervisor and ESX are not handled.
   anything, and return the Fleet task id.
 - `fleet_wait` is a background task that polls a Fleet task every 30 seconds until it
   reaches a terminal status and tolerates transient API errors.
-- The server ships a `vcf-upgrade` skill with the step-by-step workflow and the documented
-  component order (Broadcom KB 440630).
+- The server ships a `vcf-upgrade` skill with the step-by-step workflow. Components run in
+  the order your Upgrade Planner export lists them.
 
 There are no retry or cancel tools.
 
