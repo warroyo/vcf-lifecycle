@@ -14,9 +14,10 @@ from fastmcp.dependencies import Progress
 from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_tasks import TasksExtension
-from mcp.types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
+from mcp.types import InputRequiredResult
 
 from . import guards
+from .approval import approval
 from .client import FleetClient, FleetError
 from .config import Settings
 
@@ -211,34 +212,6 @@ def build_server(
 
     # ---- write tools ------------------------------------------------------------------
 
-    async def _approval(ctx: Context, message: str) -> str | InputRequiredResult:
-        """Ask the user for approval. Returns "accept", "decline", "cancel" or a modern-era
-        InputRequiredResult that the framework turns into a client round trip."""
-        if ctx._is_modern_protocol():
-            responses = ctx.input_responses
-            if responses is None:
-                req = ElicitRequest(
-                    method="elicitation/create",
-                    params=ElicitRequestFormParams(
-                        message=message,
-                        # No fields: the client shows only Accept / Decline.
-                        requested_schema={"type": "object", "properties": {}},
-                    ),
-                )
-                return InputRequiredResult(
-                    result_type="input_required", input_requests={"approve": req}
-                )
-            return responses["approve"].action
-        result = await ctx.elicit(
-            message,
-            response_type=bool,
-            response_title="Approve",
-            response_description="Tick to approve.",
-        )
-        if result.action != "accept":
-            return result.action
-        return "accept" if result.data is True else "decline"
-
     async def _gated_post(
         ctx: Context, action: str, plan_id: str, component_id: str
     ) -> str | InputRequiredResult:
@@ -259,7 +232,7 @@ def build_server(
                 return refusal
             ctype = comp.get("componentType")
             target = guards.plan_target_version(plan, ctype) or "not listed in plan"
-            decision = await _approval(
+            decision = await approval(
                 ctx,
                 f"Approve {action} of {ctype} (id {component_id})?\n"
                 f"Current version: {comp.get('version')}\n"
