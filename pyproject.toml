@@ -1,7 +1,9 @@
 [project]
 name = "vcf-lifecycle"
 version = "0.1.0"
-description = "MCP server that drives VCF 9.1 management-component upgrades through the Fleet LCM API, one component at a time."
+description = "MCP server that drives VCF 9.1 upgrades through the Fleet LCM, SDDC Manager and Avi APIs, one component at a time."
+license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = ["fastmcp[tasks]>=4.2", "httpx"]

@@ -1,0 +1,23 @@
+# Configuration
+
+| Variable | Default | Meaning |
+| - | - | - |
+| `VCF_FLEET_LCM_HOST` | none | Fleet LCM base URL |
+| `VCF_USERNAME` | `admin@vsp.local` | Token request user |
+| `VCF_PASSWORD` | none | Token request password |
+| `VCF_SDDC_MANAGER_HOST` | none | SDDC Manager base URL |
+| `VCF_SDDC_USERNAME` | none | `POST /v1/tokens` user |
+| `VCF_SDDC_PASSWORD` | none | `POST /v1/tokens` password |
+| `VCF_AVI_HOST` | none | Avi controller base URL |
+| `VCF_AVI_USERNAME` | `admin` | Avi login user |
+| `VCF_AVI_PASSWORD` | none | Avi login password |
+| `VCF_CA_FILE` | none | CA bundle for TLS verification (all three APIs) |
+| `VCF_INSECURE` | `false` | `true` skips TLS verification (all three APIs) |
+
+The server reads these from its environment. A password set with `claude mcp add -e` is stored
+in plain text in `~/.claude.json`; a password exported in the shell that starts Claude Code is
+inherited instead.
+
+With no `VCF_SDDC_MANAGER_HOST` the `sddc_*` tools return an error, and with no `VCF_AVI_HOST`
+the `avi_*` tools do. `avi_precheck` and `avi_upgrade` also need Fleet LCM
+and SDDC Manager.
