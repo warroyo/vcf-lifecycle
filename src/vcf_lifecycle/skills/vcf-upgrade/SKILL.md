@@ -142,7 +142,7 @@ Stop and wait until the user says all three are done. Start no other step meanwh
    new precheck.
 4. `avi_precheck` (image uuid, VCF target version, scope) -> `avi_wait` with the arguments it
    returned. Anything but SUCCEEDED or WARNING means stop and report `checks_not_passed`.
-   On WARNING, stop and show every warning (node, code, details).
+   On WARNING, stop and show every warning (nodes with their tenants, code, details).
    `SYSERR_MC_BACKUP_ERR` is a reminder, satisfied by the backup in part 3. For any
    other code, do not recommend accepting it. The user either fixes it and has the precheck
    run again, or explicitly accepts it. Ask about each code by name; "go on" is not enough.

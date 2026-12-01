@@ -61,7 +61,11 @@ def mock():
         m.post(f"{AVI}/login").mock(
             return_value=httpx.Response(
                 200,
-                json={"version": {"Version": "32.1.3"}},
+                json={
+                    "version": {"Version": "32.1.3"},
+                    "user": {"is_superuser": True},
+                    "tenants": [{"uuid": "admin", "name": "admin"}, {"uuid": "tenant-9", "name": "acme"}],
+                },
                 headers=[("set-cookie", "csrftoken=csrf"), ("set-cookie", "sessionid=sess")],
             )
         )

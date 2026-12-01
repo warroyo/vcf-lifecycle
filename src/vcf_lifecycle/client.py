@@ -203,6 +203,9 @@ class AviClient:
     def __init__(self, settings: AviSettings, timeout: float = 60.0):
         self.settings = settings
         self._headers: dict[str, str] | None = None
+        # From the login answer. Only a superuser is known to see every tenant.
+        self.sees_all_tenants = False
+        self.tenants: dict[str, str] = {}
         self._http = httpx.AsyncClient(
             base_url=settings.host, verify=settings.verify, timeout=timeout
         )
@@ -220,8 +223,13 @@ class AviClient:
         )
         if resp.status_code != 200:
             raise AviError(f"login failed: HTTP {resp.status_code}", resp.status_code)
-        headers = {"Referer": self.settings.host, "X-Avi-Tenant": "admin"}
-        version = (resp.json().get("version") or {}).get("Version")
+        data = resp.json()
+        self.sees_all_tenants = (data.get("user") or {}).get("is_superuser") is True
+        self.tenants = {
+            str(t.get("uuid")): str(t.get("name")) for t in data.get("tenants") or []
+        }
+        headers = {"Referer": self.settings.host}
+        version = (data.get("version") or {}).get("Version")
         if version:
             headers["X-Avi-Version"] = version
         self._headers = headers
@@ -234,7 +242,12 @@ class AviClient:
             resp = await self._http.request(
                 method,
                 path,
-                headers={**headers, **({"X-CSRFToken": csrf} if csrf else {})},
+                headers={
+                    **headers,
+                    # Service Engine groups live in many tenants; "*" reads all of them.
+                    "X-Avi-Tenant": "*" if method == "GET" else "admin",
+                    **({"X-CSRFToken": csrf} if csrf else {}),
+                },
                 **kwargs,
             )
             if resp.status_code == 401 and attempt == 1:

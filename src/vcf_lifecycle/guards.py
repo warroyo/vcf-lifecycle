@@ -278,6 +278,11 @@ def avi_precheck_state(ctrl: dict[str, Any] | None) -> str | None:
     return _avi_precheck_node(ctrl).get("state")
 
 
+def avi_label(row: dict[str, Any]) -> str:
+    """Name and uuid. Groups in different tenants and clouds often share a name."""
+    return f"{row.get('name')} ({row.get('uuid')})"
+
+
 def avi_scope(
     rows: list[dict[str, Any]], scope: str, se_group_uuids: list[str] | None
 ) -> list[dict[str, Any]]:
@@ -317,7 +322,7 @@ def avi_nothing_running(rows: list[dict[str, Any]]) -> str | None:
         ready = str(((r.get("upgrade_readiness") or {}).get("state") or {}).get("state") or "")
         for state in ("" if _avi_untouched(r) else _avi_state(r), ready):
             if state not in idle:
-                return f"Refused: {r.get('name')} is {state}. Wait for it to finish (avi_wait)."
+                return f"Refused: {avi_label(r)} is {state}. Wait for it to finish (avi_wait)."
     return None
 
 
@@ -407,7 +412,7 @@ def avi_precheck_stale(rows: list[dict[str, Any]], scope: str, checked: list[dic
     else:
         limit, field = str(ctrl.get("end_time") or ""), "start_time"
     return [
-        f"{r.get('name')} ({r.get('uuid')})"
+        avi_label(r)
         for r in checked
         if r.get("node_type") == AVI_SE_GROUP
         and str(_readiness(r).get(field) or limit) < limit
@@ -437,7 +442,7 @@ def avi_precheck_passed(
     for r in checked:
         if image_uuid not in str(_readiness(r).get("image_ref") or ""):
             return (
-                f"Refused: the last Avi precheck of {r.get('name')} was not for this image. "
+                f"Refused: the last Avi precheck of {avi_label(r)} was not for this image. "
                 f"Run avi_precheck with scope {scope} first."
             )
     if stale := avi_precheck_stale(rows, scope, checked):
@@ -448,14 +453,14 @@ def avi_precheck_passed(
     failing = avi_not_passed(checked)
     for r, c in failing:
         if c.get("state") != "UPGRADE_PRE_CHECK_WARNING":
-            return f"Refused: {r.get('name')} check {c.get('check_code')} is {c.get('state')}."
+            return f"Refused: {avi_label(r)} check {c.get('check_code')} is {c.get('state')}."
     for r in checked:
         state = (_readiness(r).get("state") or {}).get("state")
         warned = any(row is r for row, _ in failing)
         if state != "UPGRADE_PRE_CHECK_SUCCESS" and not (
             state == "UPGRADE_PRE_CHECK_WARNING" and warned
         ):
-            return f"Refused: the last Avi precheck of {r.get('name')} is {state}, not successful."
+            return f"Refused: the last Avi precheck of {avi_label(r)} is {state}, not successful."
     missing = sorted({str(c.get("check_code")) for _, c in failing} - set(accept_warnings))
     if missing:
         return (

@@ -378,8 +378,8 @@ async def test_status_lists_warnings_of_every_row(mock, make_client):
     setup(mock, rows=warned())
     async with make_client() as c:
         out = (await c.call_tool("avi_status", {})).structured_content
-    assert [(k["node"], k["code"]) for k in out["precheck"]["not_passed"]] == [
-        ("cluster-0-1", BACKUP), ("Default-Group", BACKUP), ("Default-Group", VS)
+    assert [(len(k["nodes"]), k["code"]) for k in out["precheck"]["not_passed"]] == [
+        (2, BACKUP), (1, VS)
     ]
 
 
@@ -532,3 +532,64 @@ async def test_wait_service_engine_precheck_needs_every_group_to_be_rechecked(mo
 async def test_wait_service_engine_scope_needs_groups(mock, make_client):
     out = await scoped_wait(mock, make_client, "service_engines", "", None, "upgrade")
     assert out["status"] == "UNKNOWN" and "se_group_uuids" in out["error"]
+
+
+# ---- tenants ---------------------------------------------------------------------------
+
+
+def as_user(mock, superuser):
+    mock.post(f"{AVI}/login").mock(
+        return_value=httpx.Response(200, json={"user": {"is_superuser": superuser}})
+    )
+
+
+async def test_reads_cover_all_tenants_and_the_write_stays_in_admin(mock, make_client):
+    post = setup(mock)
+    await run(make_client, "avi_upgrade")
+    gets = [
+        c.request
+        for c in mock.calls
+        if c.request.method == "GET" and str(c.request.url).startswith(f"{AVI}/api/")
+    ]
+    assert {r.url.path for r in gets} == {
+        "/api/upgradestatusinfo", "/api/image", "/api/cluster/runtime"
+    }
+    assert {r.headers["X-Avi-Tenant"] for r in gets} == {"*"}
+    assert post.calls[0].request.headers["X-Avi-Tenant"] == "admin"
+
+
+@pytest.mark.parametrize("tool", ["avi_precheck", "avi_upgrade"])
+@pytest.mark.parametrize("superuser", [False, None])
+async def test_scopes_with_groups_need_to_see_all_tenants(mock, make_client, tool, superuser):
+    as_user(mock, superuser)
+    post = setup(mock)
+    for scope in ("system", "service_engines"):
+        out = await run(make_client, tool, scope=scope)
+        assert "not a superuser" in out
+    assert not post.called
+    assert "requested" in await run(make_client, tool, scope="controller")
+
+
+async def test_a_group_of_another_tenant_blocks_a_system_upgrade(mock, make_client):
+    hidden = ready("NODE_SE_GROUP", "g", VS)
+    hidden = {**hidden, "uuid": "g9", "tenant_ref": f"{AVI}/api/tenant/tenant-9"}
+    post = setup(mock, rows=[ready("NODE_CONTROLLER_CLUSTER", "c", state="SUCCESS"), hidden])
+    out = await run(make_client, "avi_upgrade")
+    assert VS in out and not post.called
+
+
+async def test_status_names_the_tenant(mock, make_client):
+    row = {**ready("NODE_SE_GROUP", "g", VS), "uuid": "g9", "tenant_ref": f"{AVI}/api/tenant/tenant-9"}
+    setup(mock, rows=[ctrl(), row])
+    async with make_client() as c:
+        out = (await c.call_tool("avi_status", {})).structured_content
+    assert out["all_tenants_visible"] is True
+    assert out["upgrade_status"][1]["tenant"] == "acme"
+    assert out["precheck"]["not_passed"][0]["nodes"] == ["g (g9) in tenant acme"]
+
+
+async def test_wait_does_not_report_success_when_tenants_may_be_hidden(mock, make_client):
+    as_user(mock, False)
+    rows = results(ctrl(secs=2, version=NAME), seg(version=NAME))
+    out = await wait(mock, make_client, "upgrade", rows)
+    assert out["status"] == "UNKNOWN" and "superuser" in out["error"]

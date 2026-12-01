@@ -9,7 +9,7 @@
 | `VCF_SDDC_USERNAME` | none | `POST /v1/tokens` user |
 | `VCF_SDDC_PASSWORD` | none | `POST /v1/tokens` password |
 | `VCF_AVI_HOST` | none | Avi controller base URL |
-| `VCF_AVI_USERNAME` | `admin` | Avi login user |
+| `VCF_AVI_USERNAME` | `admin` | Avi login user; must be a superuser for the `system` and `service_engines` scopes |
 | `VCF_AVI_PASSWORD` | none | Avi login password |
 | `VCF_CA_FILE` | none | CA bundle for TLS verification (all three APIs) |
 | `VCF_INSECURE` | `false` | `true` skips TLS verification (all three APIs) |

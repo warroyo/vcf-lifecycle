@@ -33,7 +33,7 @@ bundle's own `fromVersion` is a placeholder.
 
 | Tool | Returns |
 | - | - |
-| `avi_status()` | cluster health, version and state of the controller and each Service Engine group, last precheck and the checks that did not pass |
+| `avi_status()` | cluster health, version, tenant and state of the controller and each Service Engine group in every tenant, last precheck and the checks that did not pass |
 | `avi_images()` | image uuid, name, type, upload state |
 
 ## Write (Avi, ask for approval first)
@@ -47,6 +47,10 @@ bundle's own `fromVersion` is a placeholder.
 | `system` (default) | controllers and all Service Engine groups | `{"image_uuid", "system": true}` |
 | `controller` | controllers only | `{"image_uuid"}` |
 | `service_engines` | the groups in `se_group_uuids`, or every group that is behind | `{"image_uuid", "se_group_uuids"}` |
+
+Reads send `X-Avi-Tenant: *`, so groups in every tenant are checked; the POST uses `admin`.
+`system` and `service_engines` refuse, and their waits return UNKNOWN, unless the login answer
+says the Avi user is a superuser, because other users may not see every tenant.
 
 `service_engines` needs the controller at the target version. An empty group list is refused,
 because Avi reads such a request as a controller upgrade. The precheck, upgrade

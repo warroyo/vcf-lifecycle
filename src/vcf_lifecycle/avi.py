@@ -28,14 +28,24 @@ IMPACT = {
     "service_engines": "ONLY the Service Engine groups listed here and can interrupt traffic",
 }
 
+NOT_ALL_TENANTS = (
+    "the Avi user is not a superuser, so Service Engine groups in other tenants may be hidden."
+)
+
 READ_ERRORS = (AviError, SddcError, FleetError, httpx.HTTPError, ValueError)
 
 
-def _node(row: dict[str, Any]) -> dict[str, Any]:
+def _tenant(row: dict[str, Any], tenants: dict[str, str]) -> str:
+    uuid = str(row.get("tenant_ref") or "").rsplit("/", 1)[-1].split("#")[0]
+    return tenants.get(uuid, uuid)
+
+
+def _node(row: dict[str, Any], tenants: dict[str, str]) -> dict[str, Any]:
     state = row.get("state") or {}
     return {
         "name": row.get("name"),
         "uuid": row.get("uuid"),
+        "tenant": _tenant(row, tenants),
         "cloud": str(row.get("obj_cloud_ref") or "").rsplit("/", 1)[-1] or None,
         "type": row.get("node_type"),
         "version": row.get("version"),
@@ -47,22 +57,29 @@ def _node(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _checks(rows: list[dict[str, Any]], limit: int = 30) -> list[dict[str, Any]]:
-    """Checks of these rows that did not succeed."""
-    out = []
+def _checks(rows: list[dict[str, Any]], tenants: dict[str, str]) -> list[dict[str, Any]]:
+    """Checks of these rows that did not succeed; the same finding on many nodes is one entry."""
+    out: dict[tuple[str, ...], dict[str, Any]] = {}
     for r, c in guards.avi_not_passed(rows):
         details = (c.get("error_details") or []) + (c.get("details") or [])
-        out.append(
-            {
-                "node": r.get("name"),
-                "node_uuid": r.get("uuid"),
-                "state": c.get("state"),
-                "code": c.get("check_code"),
-                "description": str(c.get("description") or "")[:300],
-                "details": "; ".join(str(d) for d in details)[:300],
-            }
-        )
-    return out[:limit]
+        item = {
+            "state": c.get("state"),
+            "code": c.get("check_code"),
+            "description": str(c.get("description") or "")[:300],
+            "details": "; ".join(str(d) for d in details)[:300],
+        }
+        key = tuple(str(v) for v in item.values())
+        found = out.setdefault(key, {**item, "nodes": []})
+        found["nodes"].append(f"{guards.avi_label(r)} in tenant {_tenant(r, tenants)}")
+    return list(out.values())
+
+
+def _groups(rows: list[dict[str, Any]], tenants: dict[str, str]) -> str:
+    return "".join(
+        f"\n- {guards.avi_label(r)} in tenant {_tenant(r, tenants)} at {r.get('version')}"
+        for r in rows
+        if r.get("node_type") == guards.AVI_SE_GROUP
+    )
 
 
 def register_avi(
@@ -80,7 +97,7 @@ def register_avi(
     @mcp.tool
     async def avi_status() -> dict[str, Any]:
         """Avi controller cluster health, the version and upgrade state of the controller and
-        each Service Engine group, and the last precheck with the checks that did not pass."""
+        each Service Engine group in every tenant, and the last precheck with the checks that did not pass."""
         c = get_client()
         runtime = await c.cluster_runtime()
         rows = await c.upgrade_status()
@@ -89,16 +106,17 @@ def register_avi(
         return {
             "healthy": problem is None,
             "problem": problem,
+            "all_tenants_visible": c.sees_all_tenants,
             "cluster_state": (runtime.get("cluster_state") or {}).get("state"),
             "nodes": [
                 {k: n.get(k) for k in ("name", "role", "state")}
                 for n in runtime.get("node_states") or []
             ],
-            "upgrade_status": [_node(r) for r in rows],
+            "upgrade_status": [_node(r, c.tenants) for r in rows],
             "precheck": {
                 "state": guards.avi_precheck_state(ctrl),
                 "image_ref": ((ctrl or {}).get("upgrade_readiness") or {}).get("image_ref"),
-                "not_passed": _checks(rows),
+                "not_passed": _checks(rows, c.tenants),
             },
         }
 
@@ -134,6 +152,8 @@ def register_avi(
             if refusal:
                 return refusal
             rows = await c.upgrade_status()
+            if scope != "controller" and not c.sees_all_tenants:
+                return f"Refused: {NOT_ALL_TENANTS}"
             ctrl = guards.avi_controller(rows)
             if ctrl is None:
                 return "Refused: the Avi controller did not report its upgrade status."
@@ -183,14 +203,13 @@ def register_avi(
                 warning = "Runs pre-checks only (prechecks_only); no upgrade follows."
             since = guards.avi_changed(rows, scope, groups, operation)
             checked = guards.avi_checked_rows(rows, scope, groups)
-            skip = _checks(checked) if operation == "upgrade" else []
-            names = "".join(
-                f"\n- {r.get('name')} ({r.get('uuid')}) at {r.get('version')}"
-                for r in guards.avi_scope(rows, scope, groups)
-                if groups
+            skip = _checks(checked, c.tenants) if operation == "upgrade" else []
+            names = _groups(
+                rows if scope == "system" else guards.avi_scope(rows, scope, groups), c.tenants
             )
             if skip:
-                lines = [f"- {k['node']}: {k['code']}: {k['details'] or k['description']}" for k in skip]
+                lines = [f"- {k['code']}: {k['details'] or k['description']}\n    on {', '.join(k['nodes'])}"
+                    for k in skip]
                 warning += (
                     "\nThese precheck warnings will be SKIPPED (skip_warnings), and so will any "
                     "new warning Avi raises when it starts:\n" + "\n".join(lines)
@@ -299,6 +318,8 @@ def register_avi(
             try:
                 rows = await c.upgrade_status()
                 failures = rejected = 0
+                if scope != "controller" and not c.sees_all_tenants:
+                    return {"status": "UNKNOWN", "error": NOT_ALL_TENANTS}
             except (AviError, httpx.HTTPError, ValueError) as e:
                 # Repeated bad logins could lock the account, so stop early on those.
                 rejected += isinstance(e, AviError) and e.status in {401, 403}
@@ -313,10 +334,13 @@ def register_avi(
                 continue
             verdict = guards.avi_verdict(rows, operation, tag, since, scope, se_group_uuids)
             if verdict:
-                out: dict[str, Any] = {"status": verdict, "nodes": [_node(r) for r in rows]}
+                out: dict[str, Any] = {
+                    "status": verdict,
+                    "nodes": [_node(r, c.tenants) for r in rows],
+                }
                 if operation == "precheck" or verdict != "SUCCEEDED":
                     out["checks_not_passed"] = _checks(
-                        guards.avi_checked_rows(rows, scope, se_group_uuids)
+                        guards.avi_checked_rows(rows, scope, se_group_uuids), c.tenants
                     )
                 await progress.set_message(f"Avi {operation}: {verdict}")
                 return out
@@ -325,11 +349,11 @@ def register_avi(
                 return {
                     "status": "UNKNOWN",
                     "error": f"no new {operation} state since the request; check the Avi UI",
-                    "nodes": [_node(r) for r in rows],
+                    "nodes": [_node(r, c.tenants) for r in rows],
                 }
             await progress.set_message(
                 f"Avi {operation}: "
-                + ", ".join(f"{n['name']} {n['state']} {n['tasks']}" for n in map(_node, rows))[
+                + ", ".join(f"{n['name']} {n['state']} {n['tasks']}" for n in (_node(r, c.tenants) for r in rows))[
                     :300
                 ]
             )
