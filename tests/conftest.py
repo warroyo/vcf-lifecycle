@@ -4,8 +4,8 @@ import respx
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 
-from vcf_lifecycle.client import FleetClient, SddcClient
-from vcf_lifecycle.config import SddcSettings, Settings
+from vcf_lifecycle.client import AviClient, FleetClient, SddcClient
+from vcf_lifecycle.config import AviSettings, SddcSettings, Settings
 from vcf_lifecycle.server import build_server
 
 HOST = "https://fleet.test"
@@ -33,6 +33,7 @@ PLAN = {
 }
 SDDC_HOST = "https://sddc.test"
 SDDC = f"{SDDC_HOST}/v1"
+AVI = "https://avi.test"
 DOMAIN = "dom-1"
 BUNDLE = "bun-1"
 IDLE_TASKS = {"elements": [{"id": "t0", "name": "X", "status": "SUCCEEDED"}]}
@@ -57,6 +58,13 @@ def mock():
         m.post(f"{HOST}/api/v1/identity/token").mock(
             return_value=httpx.Response(200, json={"access_token": "tok"})
         )
+        m.post(f"{AVI}/login").mock(
+            return_value=httpx.Response(
+                200,
+                json={"version": {"Version": "32.1.3"}},
+                headers=[("set-cookie", "csrftoken=csrf"), ("set-cookie", "sessionid=sess")],
+            )
+        )
         yield m
 
 
@@ -71,7 +79,12 @@ def sddc(sddc_settings, mock):
 
 
 @pytest.fixture
-def server(fleet, sddc):
+def avi(mock):
+    return AviClient(AviSettings(host=AVI, password="pw", insecure=True))
+
+
+@pytest.fixture
+def server(fleet, sddc, avi):
     return build_server(
         fleet,
         poll_interval=0.001,
@@ -79,6 +92,9 @@ def server(fleet, sddc):
         sddc_client=sddc,
         sddc_poll_interval=0.001,
         sddc_max_poll_failures=5,
+        avi_client=avi,
+        avi_poll_interval=0.001,
+        avi_max_poll_failures=5,
     )
 
 

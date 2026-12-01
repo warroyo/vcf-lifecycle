@@ -57,3 +57,28 @@ class SddcSettings:
             ca_file=os.environ.get("VCF_CA_FILE") or None,
             insecure=_truthy(os.environ.get("VCF_INSECURE")),
         )
+
+
+@dataclass(frozen=True)
+class AviSettings:
+    host: str
+    username: str = "admin"
+    password: str = ""
+    ca_file: str | None = None
+    insecure: bool = False
+
+    @property
+    def verify(self) -> bool | str:
+        if self.insecure:
+            return False
+        return self.ca_file or True
+
+    @classmethod
+    def from_env(cls) -> AviSettings:
+        return cls(
+            host=os.environ.get("VCF_AVI_HOST", "").rstrip("/"),
+            username=os.environ.get("VCF_AVI_USERNAME") or "admin",
+            password=os.environ.get("VCF_AVI_PASSWORD", ""),
+            ca_file=os.environ.get("VCF_CA_FILE") or None,
+            insecure=_truthy(os.environ.get("VCF_INSECURE")),
+        )

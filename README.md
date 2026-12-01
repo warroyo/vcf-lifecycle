@@ -2,7 +2,8 @@
 
 An MCP server that drives VMware Cloud Foundation 9.1 management-component upgrades through
 the Fleet LCM API, then upgrades SDDC Manager through the SDDC Manager API, one component
-at a time. Avi, NSX, vCenter, Supervisor and ESX are not handled yet.
+at a time. At an Avi Load Balancer step, the skill pauses for you to check interoperability,
+then upgrades Avi from the image you uploaded. NSX, vCenter, Supervisor and ESX are not handled yet.
 
 ## How it works
 
@@ -38,7 +39,25 @@ the SDDC Manager component only:
 - `sddc_wait` polls an SDDC task. The upgrade restarts SDDC Manager, so it tolerates
   connection errors, 5xx and 401 for about 30 minutes before giving up.
 - Read tools: `sddc_domains`, `sddc_release`, `sddc_upgrade_sequence`, `sddc_upgradables`,
-  `sddc_bundles`, `sddc_upgrades`, `sddc_task`.
+  `sddc_bundles`, `sddc_upgrades`, `sddc_task`, `sddc_versions`.
+
+## Avi Load Balancer step
+
+SDDC Manager does not upgrade Avi, and the VCF depot carries only the install OVA. The skill:
+
+1. Reads installed and target versions with `sddc_versions`.
+2. Pauses for you to check those versions in the Broadcom Interoperability Matrix. It does
+   not check compatibility itself, and goes on only after you confirm.
+3. Asks you to back up the configuration, download the `.pkg` from the Broadcom support
+   portal and upload it to the controller.
+4. Runs `avi_precheck` and `avi_upgrade` through the controller API, each with approval, and
+   follows them with `avi_wait`. You choose the scope: the whole system, the controllers only,
+   or Service Engine groups once the controllers are done. Precheck warnings block the upgrade unless you accept each one.
+
+Set `VCF_AVI_HOST`, `VCF_AVI_USERNAME` (default `admin`) and `VCF_AVI_PASSWORD`, exported like
+the other passwords.
+
+## SDDC Manager settings
 
 Set `VCF_SDDC_MANAGER_HOST`, `VCF_SDDC_USERNAME` and `VCF_SDDC_PASSWORD`. Export the
 password in the shell that starts Claude Code, as with `VCF_PASSWORD`; do not pass it with

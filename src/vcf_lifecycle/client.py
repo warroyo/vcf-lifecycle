@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from .config import SddcSettings, Settings
+from .config import AviSettings, SddcSettings, Settings
 
 API = "/fleet-lcm/v1"
 SDDC_API = "/v1"
@@ -187,3 +187,90 @@ class SddcClient:
         """Installed version per component type. Only SDDC Manager is known for step 1."""
         managers = (await self.get("/sddc-managers")).get("elements", [])
         return {"SDDC_MANAGER": managers[0].get("version", "unknown")} if managers else {}
+
+
+class AviError(Exception):
+    """Raised for Avi controller API failures. `status` is the HTTP status, if there was one."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+class AviClient:
+    """Avi controller API client: cookie session from POST /login, one re-login on 401."""
+
+    def __init__(self, settings: AviSettings, timeout: float = 60.0):
+        self.settings = settings
+        self._headers: dict[str, str] | None = None
+        self._http = httpx.AsyncClient(
+            base_url=settings.host, verify=settings.verify, timeout=timeout
+        )
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def _login(self) -> dict[str, str]:
+        if not self.settings.host:
+            raise AviError("VCF_AVI_HOST is not set")
+        self._http.cookies.clear()
+        resp = await self._http.post(
+            "/login",
+            json={"username": self.settings.username, "password": self.settings.password},
+        )
+        if resp.status_code != 200:
+            raise AviError(f"login failed: HTTP {resp.status_code}", resp.status_code)
+        headers = {"Referer": self.settings.host, "X-Avi-Tenant": "admin"}
+        version = (resp.json().get("version") or {}).get("Version")
+        if version:
+            headers["X-Avi-Version"] = version
+        self._headers = headers
+        return headers
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        headers = self._headers or await self._login()
+        for attempt in (1, 2):
+            csrf = self._http.cookies.get("csrftoken")
+            resp = await self._http.request(
+                method,
+                path,
+                headers={**headers, **({"X-CSRFToken": csrf} if csrf else {})},
+                **kwargs,
+            )
+            if resp.status_code == 401 and attempt == 1:
+                self._headers = None
+                headers = await self._login()
+                continue
+            break
+        if resp.status_code >= 400:
+            raise AviError(
+                f"{method} {path} failed: HTTP {resp.status_code} {resp.text[:300]}",
+                resp.status_code,
+            )
+        return resp
+
+    async def get(self, path: str, **params: Any) -> Any:
+        return (await self._request("GET", path, params=params or None)).json()
+
+    async def post(self, path: str, body: dict[str, Any]) -> Any:
+        resp = await self._request("POST", path, json=body)
+        return resp.json() if resp.content else {}
+
+    async def _all(self, path: str) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            data = await self.get(path, page_size=100, page=page)
+            out.extend(data.get("results") or [])
+            if not data.get("next"):
+                return out
+            page += 1
+
+    async def cluster_runtime(self) -> dict[str, Any]:
+        return await self.get("/api/cluster/runtime")
+
+    async def upgrade_status(self) -> list[dict[str, Any]]:
+        return await self._all("/api/upgradestatusinfo")
+
+    async def images(self) -> list[dict[str, Any]]:
+        return await self._all("/api/image")

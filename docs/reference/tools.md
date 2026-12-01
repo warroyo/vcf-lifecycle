@@ -23,11 +23,52 @@
 | `sddc_bundles(target_version=None)` | id, type, to version, download status; filtered to bundles ending at the release when given |
 | `sddc_upgrades(limit=10)` | upgrade id, status, bundle id, task id |
 | `sddc_task(task_id)` | top-level status, current step, last few sub-tasks and error messages |
+| `sddc_versions(target_version)` | installed vCenter, NSX and ESX versions, Avi clusters (version, status), the target release's BOM versions, and the Avi controller image version to download; failed reads are listed in `errors` |
 
 | `sddc_precheck_result(run_id, severity=None)` | `GET /v1/system/check-sets/{runId}?includeSummary=true`: status, counts per severity, first 20 ERROR and WARNING items (message and remediation, 300 characters each) |
 
 For SDDC Manager bundles `from_version` is the live version from `/sddc-managers`; the
 bundle's own `fromVersion` is a placeholder.
+
+## Read (Avi)
+
+| Tool | Returns |
+| - | - |
+| `avi_status()` | cluster health, version and state of the controller and each Service Engine group, last precheck and the checks that did not pass |
+| `avi_images()` | image uuid, name, type, upload state |
+
+## Write (Avi, ask for approval first)
+
+`avi_precheck(image_uuid, target_version, scope="system", se_group_uuids=None)` and
+`avi_upgrade` send `POST /api/upgrade`; `avi_precheck` adds `"prechecks_only": true`.
+`target_version` is the VCF release.
+
+| scope | Upgrades | Body |
+| - | - | - |
+| `system` (default) | controllers and all Service Engine groups | `{"image_uuid", "system": true}` |
+| `controller` | controllers only | `{"image_uuid"}` |
+| `service_engines` | the groups in `se_group_uuids`, or every group that is behind | `{"image_uuid", "se_group_uuids"}` |
+
+`service_engines` needs the controller at the target version. An empty group list is refused,
+because Avi reads such a request as a controller upgrade. Use the same scope for the precheck,
+the upgrade and the wait. A `controller` upgrade also accepts a `system` precheck.
+
+`avi_upgrade(..., accept_warnings=None)` sends `"skip_warnings": true`
+only when the precheck ended in warnings and `accept_warnings` lists every warning's check code.
+The approval prompt shows each one. Avi has one switch for all warnings, so a new warning raised
+when the upgrade starts is skipped too. `SYSERR_MC_BACKUP_ERR` is a reminder to
+take a backup. Errors cannot be accepted.
+
+Refusals, checked before asking for approval: a Fleet, SDDC Manager or Avi operation is
+running; the Avi cluster is unhealthy; the image is unknown, not a system image, not fully
+uploaded, or not the Avi version of the VCF release. `avi_upgrade` also refuses when the
+controller is already at the target, or the last precheck of that image on the controller or a
+Service Engine row failed, is unfinished or has a warning not in `accept_warnings`.
+Any failed read refuses.
+
+`avi_wait(operation, image_name, since, scope, se_group_uuids)` returns SUCCEEDED, WARNING, FAILED or UNKNOWN. It
+ignores results older than `since`, tolerates 120 consecutive errors (about an hour), and
+stops after three rejected logins so it cannot lock the account.
 
 ## Write (ask for approval first)
 
@@ -106,5 +147,8 @@ with status `UNKNOWN`. For anything but SUCCESSFUL it returns the last sub-tasks
 | `VCF_SDDC_MANAGER_HOST` | none | SDDC Manager base URL |
 | `VCF_SDDC_USERNAME` | none | `POST /v1/tokens` user |
 | `VCF_SDDC_PASSWORD` | none | `POST /v1/tokens` password |
+| `VCF_AVI_HOST` | none | Avi controller base URL |
+| `VCF_AVI_USERNAME` | `admin` | Avi login user |
+| `VCF_AVI_PASSWORD` | none | Avi login password |
 | `VCF_CA_FILE` | none | CA bundle for TLS verification (both APIs) |
 | `VCF_INSECURE` | `false` | `true` skips TLS verification (both APIs) |

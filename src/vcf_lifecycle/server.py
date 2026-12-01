@@ -18,13 +18,14 @@ from mcp.types import InputRequiredResult
 
 from . import guards
 from .approval import approval
-from .client import FleetClient, FleetError, SddcClient
-from .config import SddcSettings, Settings
+from .avi import register_avi
+from .client import AviClient, FleetClient, FleetError, SddcClient
+from .config import AviSettings, SddcSettings, Settings
 from .sddc import register_sddc
 
 INSTRUCTIONS = (
     "Drives VMware Cloud Foundation 9.1 upgrades one component at a time: management components "
-    "through the Fleet LCM API, then SDDC Manager through the SDDC Manager API. The `vcf-upgrade` skill is the workflow: follow it. "
+    "through the Fleet LCM API, then SDDC Manager through the SDDC Manager API, and Avi through its controller API. The `vcf-upgrade` skill is the workflow: follow it. "
     "Write tools ask the user for approval and refuse unsafe requests."
 )
 
@@ -86,6 +87,9 @@ def build_server(
     sddc_client: SddcClient | None = None,
     sddc_poll_interval: float = 30.0,
     sddc_max_poll_failures: int = 60,
+    avi_client: AviClient | None = None,
+    avi_poll_interval: float = 30.0,
+    avi_max_poll_failures: int = 120,
 ) -> FastMCP:
     os.environ.setdefault("FASTMCP_DOCKET_EXECUTION_TTL", "PT24H")
 
@@ -106,6 +110,19 @@ def build_server(
         if "c" not in sddc_holder:
             sddc_holder["c"] = SddcClient(SddcSettings.from_env())
         return sddc_holder["c"]
+
+    avi_holder: dict[str, AviClient] = {}
+    if avi_client is not None:
+        avi_holder["c"] = avi_client
+
+    def avi() -> AviClient:
+        if "c" not in avi_holder:
+            avi_holder["c"] = AviClient(AviSettings.from_env())
+        return avi_holder["c"]
+
+    async def current_fleet_tasks() -> list[dict[str, Any]]:
+        """Fleet tasks; none when Fleet LCM is not configured at all."""
+        return await fleet().tasks() if fleet().settings.host else []
 
     mcp = FastMCP("vcf-lifecycle", instructions=INSTRUCTIONS)
     mcp.add_extension(TasksExtension())
@@ -328,6 +345,8 @@ def build_server(
             await asyncio.sleep(poll_interval)
 
     register_sddc(mcp, sddc, sddc_poll_interval, sddc_max_poll_failures)
+
+    register_avi(mcp, avi, sddc, current_fleet_tasks, avi_poll_interval, avi_max_poll_failures)
 
     return mcp
 

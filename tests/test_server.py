@@ -21,12 +21,18 @@ EXPECTED = {
     "sddc_bundles",
     "sddc_upgrades",
     "sddc_task",
+    "sddc_versions",
     "sddc_precheck_result",
     "sddc_plan",
     "sddc_download",
     "sddc_precheck",
     "sddc_upgrade",
     "sddc_wait",
+    "avi_status",
+    "avi_images",
+    "avi_precheck",
+    "avi_upgrade",
+    "avi_wait",
 }
 
 

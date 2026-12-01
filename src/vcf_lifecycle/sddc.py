@@ -255,6 +255,68 @@ def register_sddc(
             "items": [f for f in found if f["severity"] in wanted][:20],
         }
 
+    @mcp.tool
+    async def sddc_versions(target_version: str) -> dict[str, Any]:
+        """Installed vCenter, NSX, ESX and Avi versions, and what a target release's BOM lists.
+
+        The versions the user checks for interoperability before an Avi upgrade. Avi clusters
+        include their status, and avi_target_image is the controller image version to download.
+        A read that fails is named in `errors`; its value is unknown, not absent.
+        """
+        c = get_client()
+        errors: list[str] = []
+
+        async def read(path: str) -> dict[str, Any]:
+            try:
+                return await c.get(path)
+            except (SddcError, httpx.HTTPError, ValueError) as e:
+                errors.append(f"{path}: {e}")
+                return {}
+
+        def elements(data: dict[str, Any]) -> list[dict[str, Any]]:
+            return data.get("elements", []) or []
+
+        installed = {}
+        for name, path, key in (
+            ("vcenter", "/vcenters", "version"),
+            ("nsx", "/nsxt-clusters", "version"),
+            ("esx", "/hosts", "esxiVersion"),
+        ):
+            found = {str(e.get(key) or "unknown") for e in elements(await read(path))}
+            installed[name] = sorted(found)
+        avi = [
+            {
+                "name": a.get("clusterName"),
+                "fqdn": a.get("clusterFqdn"),
+                "version": a.get("version"),
+                "status": a.get("clusterStatus"),
+                "domains": [d.get("name") for d in a.get("domains", []) or []],
+            }
+            for a in elements(await read("/nsx-alb-clusters"))
+        ]
+        releases = elements(await read("/releases"))
+        release = next((r for r in releases if r.get("version") == target_version), None)
+        if release is None:
+            errors.append(f"/releases: no release {target_version}")
+        bom = {b.get("name"): b.get("version") for b in (release or {}).get("bom", []) or []}
+        target = {
+            "vcenter": bom.get("VCENTER"),
+            "nsx": bom.get("NSX_T_MANAGER"),
+            "esx": bom.get("HOST") or bom.get("ESX_HOST"),
+            "avi": bom.get("NSX_ALB"),
+        }
+        image = None
+        if target["avi"]:
+            image = guards.avi_image_tag(await read("/product-version-catalogs"), target["avi"])
+        return {
+            "installed": installed,
+            "avi_clusters": avi,
+            "target_version": target_version,
+            "target_bom": target,
+            "avi_target_image": image,
+            "errors": errors,
+        }
+
     # ---- write tools ------------------------------------------------------------------
 
     async def _lookup(c: SddcClient, domain_id: str) -> tuple[dict[str, Any] | None, str | None]:
