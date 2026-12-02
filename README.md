@@ -2,8 +2,10 @@
 
 ## Overview
 
-An MCP server and a skill that let Claude Code run VMware Cloud Foundation 9.1 upgrades, one
-component at a time, in the order of your Upgrade Planner export. You approve every change.
+An MCP server and a workflow that let an AI agent run VMware Cloud Foundation 9.1 upgrades, one
+component at a time, in the order of your Upgrade Planner export. You approve every change. It
+works with any agent that runs stdio MCP servers and supports MCP elicitation: Claude Code,
+Codex, VS Code, Cursor, Gemini CLI and others.
 
 ### Supported components
 
@@ -36,9 +38,11 @@ More in [architecture](docs/explanation/architecture.md).
 
 ## Quick start
 
-You need Python 3.12 or later, [uv](https://docs.astral.sh/uv/) and Claude Code 2.1.331 or
-later in the terminal. The desktop app
-[does not show the approval prompt](docs/how-to/approve-without-a-prompt.md).
+You need Python 3.12 or later, [uv](https://docs.astral.sh/uv/) and an MCP agent. The steps
+below use Claude Code 2.1.331 or later in the terminal; for Codex, VS Code, Cursor, Gemini CLI
+and others see [register with your agent](docs/how-to/register-with-your-agent.md) and
+[agent support and limitations](docs/reference/agent-support.md). The Claude
+Code desktop app [does not show the approval prompt](docs/how-to/approve-without-a-prompt.md).
 
 1. Install the server:
 
@@ -67,7 +71,8 @@ later in the terminal. The desktop app
 
 4. Build your plan in the [VCF Upgrade Planner](https://vmware.github.io/vcf-upgrade-planner/)
    and click **Save .txt Plan**. Run
-   `/vcf-lifecycle:vcf-upgrade` and paste the whole file. The format is in
+   `/vcf-lifecycle:vcf-upgrade` (or your agent's way to load the `vcf-upgrade` prompt) and
+   paste the whole file. The format is in
    [Upgrade Planner export](docs/reference/upgrade-planner-export.md).
 
 All settings are in [configuration](docs/reference/configuration.md).
@@ -76,7 +81,7 @@ All settings are in [configuration](docs/reference/configuration.md).
 
 ```
 src/vcf_lifecycle/          MCP server: tools, API clients, guards
-  skills/vcf-upgrade/       the upgrade workflow skill the server ships
+  skills/vcf-upgrade/       the upgrade workflow, served as an MCP skill and prompt
 tests/                      unit tests, all HTTP mocked
 scripts/                    env loader and live read-only smoke tests
 docs/                       how-to, reference and explanation pages

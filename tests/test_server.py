@@ -51,6 +51,36 @@ async def test_lists_tools_and_skills(server):
         assert "Do not reorder" in (body.decode() if isinstance(body, bytes) else body)
 
 
+async def test_skill_is_also_a_prompt(server):
+    async with Client(server) as c:
+        assert "vcf-upgrade" in {p.name for p in await c.list_prompts()}
+        bare = (await c.get_prompt("vcf-upgrade")).messages[0].content.text
+        assert "Do not reorder" in bare and not bare.startswith("---")
+        assert "## Upgrade Planner export" not in bare
+        filled = await c.get_prompt("vcf-upgrade", {"planner_export": "Target: 9.1.0.0"})
+        assert filled.messages[0].content.text.endswith("Target: 9.1.0.0\n```")
+
+
+def test_install_skill_links_the_packaged_skill(tmp_path):
+    from vcf_lifecycle.server import SKILL_FILE, install_skill
+
+    install_skill(tmp_path / "skills")
+    install_skill(tmp_path / "skills")  # a second run replaces the link
+    link = tmp_path / "skills" / "vcf-upgrade"
+    assert link.is_symlink() and link.resolve() == SKILL_FILE.parent.resolve()
+    assert (link / "SKILL.md").read_text() == SKILL_FILE.read_text()
+
+
+def test_install_skill_keeps_a_real_folder(tmp_path):
+    import pytest
+
+    from vcf_lifecycle.server import install_skill
+
+    (tmp_path / "vcf-upgrade").mkdir()
+    with pytest.raises(SystemExit):
+        install_skill(tmp_path)
+
+
 async def test_read_tools(mock, server):
     mock.get(f"{API}/components").mock(return_value=httpx.Response(200, json=COMPONENTS))
     mock.get(f"{API}/components/vsp-1/status").mock(

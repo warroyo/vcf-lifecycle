@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,16 @@ INSTRUCTIONS = (
 )
 
 SKILLS_DIR = Path(__file__).parent / "skills"
+SKILL_FILE = SKILLS_DIR / "vcf-upgrade" / "SKILL.md"
 HEALTHY = {"running", "ready", "healthy", "up", "true", "ok"}
+
+
+def _skill_body() -> str:
+    """SKILL.md without its front matter."""
+    text = SKILL_FILE.read_text()
+    if text.startswith("---"):
+        text = text.split("---", 2)[2]
+    return text.strip()
 
 
 def _brief_task(t: dict[str, Any]) -> dict[str, Any]:
@@ -129,6 +139,15 @@ def build_server(
     mcp = FastMCP("vcf-lifecycle", instructions=INSTRUCTIONS)
     mcp.add_extension(TasksExtension())
     mcp.add_provider(SkillsDirectoryProvider(SKILLS_DIR))
+
+    # The same workflow as a prompt, for clients that list MCP prompts but not skills.
+    @mcp.prompt(name="vcf-upgrade")
+    def vcf_upgrade(planner_export: str | None = None) -> str:
+        """Plan and run a VCF 9.x upgrade from a VCF Upgrade Planner text export."""
+        body = _skill_body()
+        if planner_export:
+            body += f"\n\n## Upgrade Planner export\n\n```\n{planner_export.strip()}\n```"
+        return body
 
     # ---- read tools -------------------------------------------------------------------
 
@@ -358,7 +377,25 @@ def build_server(
 mcp = build_server()
 
 
+def install_skill(skills_dir: Path) -> str:
+    """Link the packaged vcf-upgrade skill into an Agent Skills folder, so it follows upgrades."""
+    source = SKILL_FILE.parent
+    link = skills_dir.expanduser() / source.name
+    if link.exists() and not link.is_symlink():
+        raise SystemExit(f"{link} exists and is not a link; remove it first.")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.unlink(missing_ok=True)
+    link.symlink_to(source, target_is_directory=True)
+    return f"Linked {link} -> {source}"
+
+
 def main() -> None:
+    args = sys.argv[1:]
+    if args[:1] == ["install-skill"]:
+        print(install_skill(Path(args[1] if len(args) > 1 else "~/.agents/skills")))
+        return
+    if args:
+        raise SystemExit("usage: vcf-lifecycle [install-skill [SKILLS_DIR]]")
     mcp.run()
 
 

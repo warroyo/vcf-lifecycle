@@ -15,10 +15,15 @@ The refusals of each tool are in [tools](../reference/tools.md).
 
 ## Waiting
 
-`fleet_wait`, `sddc_wait` and `avi_wait` run as MCP tasks, so the session stays free while an
-upgrade runs. Claude Code shows each one in `/tasks` with the current stage:
+`fleet_wait`, `sddc_wait` and `avi_wait` run as MCP tasks when the agent supports them, so the
+session stays free while an upgrade runs. Claude Code shows each one in `/tasks` with the
+current stage:
 
 ![Claude Code showing fleet_wait as a running MCP task during a Fleet precheck](../images/fleet-wait-task.png)
+
+An agent without MCP task support runs a wait as an ordinary tool call that lasts until the
+upgrade ends, so its tool timeout must be long enough
+([register with your agent](../how-to/register-with-your-agent.md)).
 
 The waits tolerate errors, because an upgrade can restart the API they poll. Task state is
 kept in memory with a 24 hour TTL (`FASTMCP_DOCKET_EXECUTION_TTL` defaults to `PT24H`). A
