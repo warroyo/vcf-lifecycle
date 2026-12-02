@@ -1,11 +1,12 @@
-"""SDDC Manager tools (instance upgrades, step 1): reads, approval-gated writes, a wait task."""
+"""SDDC Manager tools: reads, approval-gated plan, download, precheck and SDDC Manager upgrade,
+and a wait task. The NSX, vCenter and ESX upgrades are in sddc_components."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastmcp import Context, FastMCP
@@ -93,11 +94,54 @@ def _findings(node: Any, out: list[dict[str, Any]]) -> None:
             _findings(node.get(key), out)
 
 
+async def _lookup(c: SddcClient, domain_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    domain = guards.sddc_find_domain(await c.domains(), domain_id)
+    if domain is None:
+        return None, f"Refused: {domain_id!r} is not a domain id known to SDDC Manager."
+    return domain, None
+
+
+async def _confirm(ctx: Context, what: str, message: str) -> str | InputRequiredResult | None:
+    """None when approved; otherwise the tool's return value."""
+    decision = await approval(ctx, message)
+    if isinstance(decision, InputRequiredResult):
+        return decision
+    if decision != "accept":
+        return f"{what} not started: approval was not given ({decision}). Nothing was sent."
+    return None
+
+
+def _started(what: str, resp: Any) -> str:
+    task_id = resp.get("id") if isinstance(resp, dict) else None
+    if not isinstance(task_id, str):
+        return f"{what} submitted, but no task id was found in the response: {resp}"
+    return f"{what} started. SDDC task id: {task_id}. Use sddc_wait to follow it."
+
+
+async def _component_ids(
+    c: SddcClient, domain_id: str, component: str, cluster_id: str | None
+) -> tuple[set[str], str | None]:
+    """Inventory ids of a component in a domain."""
+    if component == "ESX":
+        if not cluster_id:
+            return set(), "Refused: ESX is checked per cluster; give cluster_id."
+        cluster, refusal = guards.sddc_cluster(await c.elements("/clusters"), cluster_id, domain_id)
+        return ({cluster_id} if cluster else set()), refusal
+    if component == "VCENTER":
+        found = guards.sddc_in_domain(await c.elements("/vcenters"), domain_id)
+    else:
+        found = guards.sddc_in_domain(await c.elements("/nsxt-clusters"), domain_id)
+    if not found:
+        return set(), f"Refused: SDDC Manager lists no {component} in domain {domain_id}."
+    return {str(x.get("id")) for x in found}, None
+
+
 def register_sddc(
     mcp: FastMCP,
     get_client: Callable[[], SddcClient],
     poll_interval: float = 30.0,
-    max_poll_failures: int = 60,
+    max_poll_failures: int = 240,
+    max_rejected: int = 60,
 ) -> None:
     # ---- read tools -------------------------------------------------------------------
 
@@ -319,27 +363,6 @@ def register_sddc(
 
     # ---- write tools ------------------------------------------------------------------
 
-    async def _lookup(c: SddcClient, domain_id: str) -> tuple[dict[str, Any] | None, str | None]:
-        domain = guards.sddc_find_domain(await c.domains(), domain_id)
-        if domain is None:
-            return None, f"Refused: {domain_id!r} is not a domain id known to SDDC Manager."
-        return domain, None
-
-    async def _confirm(ctx: Context, what: str, message: str) -> str | InputRequiredResult | None:
-        """None when approved; otherwise the tool's return value."""
-        decision = await approval(ctx, message)
-        if isinstance(decision, InputRequiredResult):
-            return decision
-        if decision != "accept":
-            return f"{what} not started: approval was not given ({decision}). Nothing was sent."
-        return None
-
-    def _started(what: str, resp: Any) -> str:
-        task_id = resp.get("id") if isinstance(resp, dict) else None
-        if not isinstance(task_id, str):
-            return f"{what} submitted, but no task id was found in the response: {resp}"
-        return f"{what} started. SDDC task id: {task_id}. Use sddc_wait to follow it."
-
     @mcp.tool
     async def sddc_plan(
         domain_id: str, target_version: str, ctx: Context
@@ -422,11 +445,72 @@ def register_sddc(
             return f"SDDC Manager error: {e}"
         return _started(f"download of {ctype} bundle {bundle_id}", resp)
 
-    @mcp.tool
-    async def sddc_precheck(domain_id: str, ctx: Context) -> str | InputRequiredResult:
-        """Run the SDDC Manager upgrade precheck for the planned target after the user approves.
+    async def _check_set_resources(
+        c: SddcClient, domain_id: str, target: str, component: str, cluster_id: str | None
+    ) -> tuple[str | None, list[dict[str, Any]], str | None]:
+        """(query id, resources with check sets, refusal) for one component."""
 
-        Returns the SDDC task id.
+        async def query(resources: list[dict[str, Any]] | None) -> dict[str, Any]:
+            domain: dict[str, Any] = {"domainId": domain_id}
+            if resources is not None:
+                domain["resources"] = resources
+            return await c.post(
+                "/system/check-sets/queries", {"checkSetType": "UPGRADE", "domains": [domain]}
+            )
+
+        if component == guards.SDDC_MANAGER:
+            wanted = [{"resourceType": guards.SDDC_MANAGER, "resourceTargetVersion": target}]
+            keys = None
+        else:
+            # The resource type names differ between components and releases, so ask which
+            # resources there are and pick them by the ids in the inventory.
+            ids, refusal = await _component_ids(c, domain_id, component, cluster_id)
+            if refusal:
+                return None, [], refusal
+            offered = (await query(None)).get("resources") or []
+            mine = [r for r in offered if r.get("resourceId") in ids]
+            if not mine:
+                types = ", ".join(sorted({str(r.get("resourceType")) for r in offered})) or "none"
+                return None, [], (
+                    f"Refused: SDDC Manager offers no upgrade checks for {component} "
+                    f"({', '.join(sorted(ids))}). Resource types offered: {types}."
+                )
+            wanted = [
+                {
+                    "resourceType": r.get("resourceType"),
+                    "resourceId": r.get("resourceId"),
+                    "resourceTargetVersion": target,
+                }
+                for r in mine
+            ]
+            keys = {(r["resourceType"], r["resourceId"]) for r in wanted}
+        result = await query(wanted)
+        found = [
+            r
+            for r in result.get("resources") or []
+            if r.get("checkSets")
+            and (
+                r.get("resourceType") == guards.SDDC_MANAGER
+                if keys is None
+                else (r.get("resourceType"), r.get("resourceId")) in keys
+            )
+        ]
+        covered = {(r.get("resourceType"), r.get("resourceId")) for r in found}
+        if not found or (keys and keys - covered):
+            return None, [], (
+                f"Refused: SDDC Manager offers no upgrade check sets for {component} at {target}."
+            )
+        return result.get("queryId"), found[:1] if keys is None else found, None
+
+    @mcp.tool
+    async def sddc_precheck(
+        domain_id: str,
+        ctx: Context,
+        component: Literal["SDDC_MANAGER", "NSX", "VCENTER", "ESX"] = "SDDC_MANAGER",
+        cluster_id: str | None = None,
+    ) -> str | InputRequiredResult:
+        """Run the upgrade precheck of one component for the planned target after the user
+        approves. ESX needs the cluster_id to check. Returns the SDDC task id.
         """
         c = get_client()
         try:
@@ -440,47 +524,29 @@ def register_sddc(
                     f"Refused: domain {domain.get('name')} has no planned target release. "
                     "Run sddc_plan first."
                 )
-            query = await c.post(
-                "/system/check-sets/queries",
-                {
-                    "checkSetType": "UPGRADE",
-                    "domains": [
-                        {
-                            "domainId": domain_id,
-                            "resources": [
-                                {"resourceType": "SDDC_MANAGER", "resourceTargetVersion": target}
-                            ],
-                        }
-                    ],
-                },
+            query_id, resources, refusal = await _check_set_resources(
+                c, domain_id, target, component, cluster_id
             )
-            res = next(
-                (
-                    r
-                    for r in query.get("resources", [])
-                    if r.get("resourceType") == guards.SDDC_MANAGER and r.get("checkSets")
-                ),
-                None,
+            if refusal:
+                return refusal
+            listed = "\n".join(
+                f"- {r.get('resourceName')} ({r.get('resourceType')}, resource id "
+                f"{r.get('resourceId')}) at {r.get('resourceVersion')}"
+                for r in resources
             )
-            if res is None:
-                return (
-                    f"Refused: SDDC Manager offers no upgrade check sets for SDDC Manager in "
-                    f"domain {domain.get('name')} at {target}."
-                )
             stop = await _confirm(
                 ctx,
                 "precheck",
-                f"Approve the upgrade precheck of SDDC Manager in domain {domain.get('name')} "
-                f"(id {domain_id})?\nComponent: SDDC_MANAGER (resource id {res.get('resourceId')})\n"
-                f"Current version: {res.get('resourceVersion')}\nTarget version: {target}\n"
-                f"Check-set query: {query.get('queryId')}",
+                f"Approve the upgrade precheck of {component} in domain {domain.get('name')} "
+                f"(id {domain_id})?\nResources and current versions:\n{listed}\n"
+                f"Target version: {target}\nCheck-set query: {query_id}",
             )
             if stop is not None:
                 return stop
             resp = await c.post(
                 "/system/check-sets",
                 {
-                    "queryId": query.get("queryId"),
+                    "queryId": query_id,
                     "resources": [
                         {
                             "resourceName": res.get("resourceName"),
@@ -491,13 +557,14 @@ def register_sddc(
                                 {"checkSetId": cs.get("checkSetId")} for cs in res["checkSets"]
                             ],
                         }
+                        for res in resources
                     ],
                     "metadata": {"targetVersion": target},
                 },
             )
         except SddcError as e:
             return f"SDDC Manager error: {e}"
-        out = _started(f"precheck of SDDC Manager in domain {domain.get('name')}", resp)
+        out = _started(f"precheck of {component} in domain {domain.get('name')}", resp)
         run_id = resp.get("id") if isinstance(resp, dict) else None
         if run_id:
             out += (
@@ -513,7 +580,8 @@ def register_sddc(
     ) -> str | InputRequiredResult:
         """Upgrade the SDDC Manager component of a domain with one bundle after approval.
 
-        Returns the SDDC task id. Only SDDC Manager bundles are supported.
+        Returns the SDDC task id. For the other components use sddc_upgrade_nsx,
+        sddc_upgrade_vcenter and sddc_upgrade_esx.
         """
         c = get_client()
         try:
@@ -573,24 +641,25 @@ def register_sddc(
     async def sddc_wait(task_id: str, progress: Progress = Progress()) -> dict[str, Any]:  # noqa: B008
         """Poll an SDDC Manager task until it reaches a terminal status; return the final status.
 
-        The SDDC Manager upgrade restarts SDDC Manager's own services, so connection errors,
-        5xx and 401 are tolerated for about 30 minutes (60 consecutive failures).
+        An upgrade can restart SDDC Manager, or the vCenter it logs in through. Connection
+        errors and 5xx are tolerated for about 2 hours, rejected logins for about 30 minutes.
         """
         c = get_client()
-        failures = 0
+        failures = rejected = 0
         while True:
             try:
                 t = await c.task(task_id)
-                failures = 0
+                failures = rejected = 0
             except (SddcError, httpx.TransportError) as e:
                 status = e.status if isinstance(e, SddcError) else None
                 if status is not None and status < 500 and status != 401:
                     return {"task_id": task_id, "status": "UNKNOWN", "error": str(e)}
                 failures += 1
+                rejected += status == 401
                 await progress.set_message(
                     f"SDDC Manager unavailable ({failures}/{max_poll_failures})"
                 )
-                if failures >= max_poll_failures:
+                if failures >= max_poll_failures or rejected >= max_rejected:
                     return {
                         "task_id": task_id,
                         "status": "UNKNOWN",

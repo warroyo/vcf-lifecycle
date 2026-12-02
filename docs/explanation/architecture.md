@@ -1,6 +1,6 @@
 # Architecture
 
-The server talks to three APIs: Fleet LCM, SDDC Manager and the Avi controller. With no host
+The server talks to three APIs: Fleet Lifecycle, SDDC Manager and the Avi controller. With no host
 set for SDDC Manager or Avi, those tools return a clear error and the other tools keep working.
 
 ## Approvals and refusals
@@ -24,19 +24,30 @@ The waits tolerate errors, because an upgrade can restart the API they poll. Tas
 kept in memory with a 24 hour TTL (`FASTMCP_DOCKET_EXECUTION_TTL` defaults to `PT24H`). A
 server restart loses running waits; start the wait again with the same arguments.
 
-## Fleet LCM
+## Fleet Lifecycle
 
 `fleet_precheck` and `fleet_apply` each act on exactly one component. Components run in the
 order your Upgrade Planner export lists them. VCF_FLEET_LCM must be at the plan's target
-before any other component runs.
+before any other Fleet component runs.
 
 ## SDDC Manager
 
-After the management components, the skill moves to the SDDC Manager instance. It covers the
-SDDC Manager component only. `sddc_plan` sets a domain's target release, without custom
+The skill runs the SDDC Manager instance rows where the export puts them: SDDC Manager, NSX
+Managers, vCenter, ESX, then NSX Edges and finalize. `sddc_plan` sets a domain's target release, without custom
 patches. `sddc_upgrade` runs only the bundle SDDC Manager says is next. The upgrade restarts
-SDDC Manager, so `sddc_wait` tolerates connection errors, 5xx and 401 for about 30 minutes
-before giving up.
+SDDC Manager, so `sddc_wait` tolerates connection errors and 5xx for about 2 hours before
+giving up.
+
+NSX, vCenter and ESX follow the sequential order SDDC Manager computes; a step is refused until
+the steps before it report `SUCCESS`. The optimized maintenance window splits the vCenter upgrade
+in two and is not supported. You choose what has an impact: the vCenter mechanism, the cluster,
+its image and Quick Boot. One ESX cluster runs at a time, because SDDC Manager takes an image per
+cluster.
+
+The NSX, vCenter and ESX upgrades have only run against mocked HTTP. Their bodies follow the 9.1.2
+API schema. The NSX flags and `nsxtId`, and the cluster-level ESX request with an image, also match
+[one lab's account](https://cosmin.us/vcf-9-1-1-patch-upgrade-order/) of running them. Nothing
+confirms the vCenter `resourceId` yet.
 
 ## Avi Load Balancer
 
@@ -45,10 +56,13 @@ skill pauses twice before it touches the controller:
 
 1. For you to check the versions in the Broadcom Interoperability Matrix. The server does not
    check compatibility itself.
-2. For you to back up the configuration, download the `.pkg` from the Broadcom support portal
-   and upload it to the controller.
+2. For you to download the `.pkg` from the Broadcom support portal and upload it to the
+   controller.
 
-You then choose the scope: the whole system, the controllers only, or Service Engine groups
+`avi_backup` then saves a full-system bundle and checks it. The passphrase is written before the
+export starts, in its own folder, because a bundle without it cannot be restored.
+
+You also choose the scope: the whole system, the controllers only, or Service Engine groups
 once the controllers are done. Warnings from the precheck block the upgrade unless you accept
 each one by its check code. Errors cannot be accepted.
 

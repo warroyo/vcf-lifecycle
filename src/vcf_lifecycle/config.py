@@ -3,6 +3,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+BACKUP_DIR = "~/avi-backups"
+PASSPHRASE_DIR = "~/.config/vcf-lifecycle/avi-passphrases"
+
 
 def _truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
@@ -66,6 +69,8 @@ class AviSettings:
     password: str = ""
     ca_file: str | None = None
     insecure: bool = False
+    backup_dir: str = BACKUP_DIR
+    passphrase_dir: str = PASSPHRASE_DIR
 
     @property
     def verify(self) -> bool | str:
@@ -81,4 +86,6 @@ class AviSettings:
             password=os.environ.get("VCF_AVI_PASSWORD", ""),
             ca_file=os.environ.get("VCF_CA_FILE") or None,
             insecure=_truthy(os.environ.get("VCF_INSECURE")),
+            backup_dir=os.environ.get("VCF_AVI_BACKUP_DIR") or BACKUP_DIR,
+            passphrase_dir=os.environ.get("VCF_AVI_PASSPHRASE_DIR") or PASSPHRASE_DIR,
         )

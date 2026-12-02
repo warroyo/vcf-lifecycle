@@ -2,7 +2,7 @@
 
 | Variable | Default | Meaning |
 | - | - | - |
-| `VCF_FLEET_LCM_HOST` | none | Fleet LCM base URL |
+| `VCF_FLEET_LCM_HOST` | none | Fleet Lifecycle base URL |
 | `VCF_USERNAME` | `admin@vsp.local` | Token request user |
 | `VCF_PASSWORD` | none | Token request password |
 | `VCF_SDDC_MANAGER_HOST` | none | SDDC Manager base URL |
@@ -11,6 +11,8 @@
 | `VCF_AVI_HOST` | none | Avi controller base URL |
 | `VCF_AVI_USERNAME` | `admin` | Avi login user; must be a superuser for the `system` and `service_engines` scopes |
 | `VCF_AVI_PASSWORD` | none | Avi login password |
+| `VCF_AVI_BACKUP_DIR` | `~/avi-backups` | Folder for Avi backup bundles |
+| `VCF_AVI_PASSPHRASE_DIR` | `~/.config/vcf-lifecycle/avi-passphrases` | Folder for backup passphrases; must not be inside the bundle folder, or the reverse |
 | `VCF_CA_FILE` | none | CA bundle for TLS verification (all three APIs) |
 | `VCF_INSECURE` | `false` | `true` skips TLS verification (all three APIs) |
 
@@ -19,5 +21,5 @@ in plain text in `~/.claude.json`; a password exported in the shell that starts 
 inherited instead.
 
 With no `VCF_SDDC_MANAGER_HOST` the `sddc_*` tools return an error, and with no `VCF_AVI_HOST`
-the `avi_*` tools do. `avi_precheck` and `avi_upgrade` also need Fleet LCM
+the `avi_*` tools do. `avi_precheck` and `avi_upgrade` also need Fleet Lifecycle
 and SDDC Manager.

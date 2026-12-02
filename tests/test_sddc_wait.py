@@ -81,3 +81,19 @@ async def test_wait_gives_up(mock, make_client):
 async def test_wait_stops_on_404(mock, make_client):
     mock.get(f"{SDDC}/tasks/t1").mock(return_value=httpx.Response(404))
     assert (await wait(make_client))["status"] == "UNKNOWN"
+
+
+async def test_wait_outlasts_errors_but_not_rejected_logins(mock, sddc):
+    from fastmcp import Client, FastMCP
+    from fastmcp_tasks import TasksExtension
+
+    from vcf_lifecycle.sddc import register_sddc
+
+    for answer, polls in ((httpx.Response(502), 6), (httpx.Response(401), 3)):
+        mcp = FastMCP("t")
+        mcp.add_extension(TasksExtension())
+        register_sddc(mcp, lambda: sddc, 0.001, 6, 3)
+        mock.get(f"{SDDC}/tasks/t1").mock(return_value=answer)
+        async with Client(mcp) as c:
+            out = (await c.call_tool("sddc_wait", {"task_id": "t1"})).structured_content
+        assert out["status"] == "UNKNOWN" and f"after {polls} consecutive" in out["error"]

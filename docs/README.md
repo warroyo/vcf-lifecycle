@@ -9,6 +9,7 @@
 
 - [Tools](reference/tools.md): every tool, its requests and its refusals
 - [Configuration](reference/configuration.md): environment variables
+- [Upgrade Planner export](reference/upgrade-planner-export.md): the `.txt` input the skill reads
 
 ## Explanation
 

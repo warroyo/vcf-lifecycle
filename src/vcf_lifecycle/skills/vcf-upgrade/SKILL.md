@@ -1,6 +1,6 @@
 ---
 name: vcf-upgrade
-description: Upgrade VCF 9.x management components (Fleet LCM), then the SDDC Manager component, one at a time, following a pasted VCF Upgrade Planner text export. At an Avi Load Balancer step it pauses for the user to check interoperability, then to back up, download and upload the image, and runs the precheck and upgrade. Shows the whole run plan first. Use when asked to plan or run a VCF 9.1 upgrade.
+description: Upgrade VCF 9.x management components through Fleet Lifecycle, SDDC Manager, NSX, vCenter and ESX, one at a time, following a pasted VCF Upgrade Planner text export. At an Avi Load Balancer step it pauses for the user to check interoperability, then to download and upload the image, and runs the backup, precheck and upgrade. Shows the whole run plan first. Use when asked to plan or run a VCF 9.x upgrade.
 ---
 
 # VCF upgrade
@@ -10,68 +10,152 @@ description: Upgrade VCF 9.x management components (Fleet LCM), then the SDDC Ma
 Use read tools only in this step. Make no write call until the user confirms the plan.
 
 1. **Input.** The user pastes the Upgrade Planner text export. If there is no paste, ask for
-   it; do not work out an order yourself. Extract the target VCF version and every step in
-   the order the export lists them.
+   it; do not work out an order yourself. Read it as described in "Reading the export" below:
+   the target VCF version, then every phase in the order the export lists them.
 2. **Read current state.** Call `fleet_plans` and `fleet_components` for the management
    components. If SDDC Manager settings are configured, call `sddc_versions` (target
    version), `sddc_domains`, `sddc_release` and `sddc_upgradables` (domain and target
-   version) for the instance components. If a call fails, show the step as "state unknown" and say why.
+   version) for the instance components, and
+   `sddc_upgrade_options` when the export has NSX, vCenter or ESX steps. If a call fails, show the step as "state unknown" and say why.
 3. **Show the plan** as one table, one row per step of the export, in the export's order:
 
    | # | Component | Current → target | Handled by | Action |
    |---|---|---|---|---|
 
-   - **Handled by**: `Fleet LCM` (phase 1), `SDDC Manager` (phase 2, SDDC Manager
-     component only), `Avi controller` (Avi), or `Not handled: do it yourself` (NSX,
-     vCenter, Supervisor, ESX, anything else).
+   - **Handled by**: `Fleet Lifecycle`, `SDDC Manager` (SDDC Manager, NSX, vCenter and ESX),
+     `Avi controller` (Avi), or `Not handled: do it yourself` (Supervisor, anything else).
    - **Action**: `Skip (already at target)`, the tool sequence it will run (for example
      `precheck → apply`, or `plan domain → download → precheck → upgrade`),
      `user checks interop → user backs up, downloads, uploads → precheck → upgrade` (Avi), or `Manual`.
    - Below the table, list: the domains `sddc_plan` will set and to which version, the
      bundles `sddc_download` will fetch, and that every precheck, apply, plan, download
      and upgrade stops for the user's approval.
-   - Flag anything that does not line up: a component in the export that Fleet LCM or SDDC
-     Manager does not know, a current version newer than the target, a domain already
-     planned to a different version, or a step after a manual one that depends on it.
+   - Flag anything that does not line up: a component in the export that Fleet Lifecycle or SDDC
+     Manager does not know, a current version in the export header that
+     differs from the live one (the live one wins), a current version newer than the target,
+     a domain already planned to a different version, or a step after a manual one that
+     depends on it.
    - If SDDC Manager reports an Avi cluster but the export has no Avi step, say so and ask
      the user to check that the current Avi version is supported with the target release.
-4. **Confirm.** Ask the user to confirm the plan. Start phase 1 only after they do. If the
+4. **Confirm.** Ask the user to confirm the plan. Start the first row only after they do. If the
    state changes during the run, show the updated table before going on.
 
-## Phase 1: management components (Fleet LCM)
+## Reading the export
 
-Run the Fleet LCM rows of the plan, in the plan's order. Do not reorder.
+Plans vary: the phases, their order, the versions and the warnings all come from the export
+in front of you. Nothing in this skill is a default for them. The export is Jira wiki markup:
+the first line (`h2. Change Request Plan: VCF <from> to VCF <target>`) names the target, each
+phase starts with `h4. Phase <n>: <title>`, has one or more `*Step <n>: <title>*`, and may
+have `*Important Warnings & Notices:*` and numbered `*Execution Procedures:*`.
+
+- Take the target VCF version from the first line. Take each component's versions from its
+  phase or step title (`(<current> → <target>)`) and check them against the live state.
+  If the text inside a phase names a different version from its title or the first line,
+  flag it and ask the user which one is right.
+- The header's "Current ... Version" lines can be wrong. Use the live versions and flag the
+  difference.
+- Map each phase by the component its title names. Titles vary between exports, so match on
+  the component, not the exact wording. If a title fits none of these, or fits more than one,
+  make it a Manual row and ask the user. One phase is one row, except where noted:
+
+  | Phase names | Row |
+  |---|---|
+  | the VCF management services fleet lifecycle component | Fleet Lifecycle: VCF_FLEET_LCM, then one row per other component of the Fleet plan that is behind its target and has no phase of its own (the VCF Management Services runtime, VCF Operations and the other VCF management components are here). See "Fleet Lifecycle rows" for their order |
+  | another VCF management component with its own phase (for example VCF Automation or VCF Operations) | Fleet Lifecycle, that component from `fleet_components` |
+  | Avi Load Balancer | Avi step |
+  | SDDC Manager | SDDC Manager, SDDC_MANAGER bundle |
+  | NSX Managers (the manager upgrade) | SDDC Manager, `sddc_upgrade_nsx` stage `manager` |
+  | vCenter | SDDC Manager, `sddc_upgrade_vcenter` |
+  | vSphere Supervisor | Manual |
+  | ESX hosts | One row per numbered Execution Procedure, in the export's order. The procedure that upgrades ESX is SDDC Manager `sddc_upgrade_esx`; every other procedure is Manual. For a procedure that builds or imports the image, show whether `sddc_upgrade_options` already lists an image at the target, and let the user say whether the row is done |
+  | NSX finalize (Edges and hosts) | SDDC Manager, `sddc_upgrade_nsx` stage `dataplane` |
+  | anything else | Manual; list it back to the user |
+  | any phase with numbered Execution Procedures beyond the upgrade itself | Same as ESX: the procedures the tools do not run become Manual rows, in the export's order |
+
+- Before each step, show the export's warnings for that phase with their KB numbers, and ask
+  the user to confirm they have read them.
+
+## Order of the run
+
+The order comes only from the export. Never take it from the Fleet plan, the SDDC Manager
+sequence, documentation or your own knowledge. Where the export gives no order, ask the user;
+do not choose one.
+
+Run the rows in the export's order. Fleet Lifecycle and SDDC Manager rows can alternate (for
+example VCF Automation after SDDC Manager); do not group them. Do not reorder. The export puts
+the fleet lifecycle component "before any other VCF component"; the server also refuses other
+Fleet components until it is at the target.
+
+The server and SDDC Manager enforce their own order too. If a tool refuses because of order,
+or the step SDDC Manager offers is not the export's next step, stop and show the user both;
+do not work around it or reorder.
+
+## Fleet Lifecycle rows
+
+Order inside the fleet lifecycle phase:
+1. VCF_FLEET_LCM first, as the export says.
+2. For the other components, the only ordering rules are the dependencies in that phase's
+   *Important Warnings & Notices*. Read them from the export each time; do not use a list
+   from memory. Quote each one in the step 0 table next to the rows it affects. Apply a rule
+   only when its condition holds for the live version (a rule that names a "from" version
+   does not apply to a component at another version).
+3. If those rules leave more than one possible order, show the components and ask the user
+   to choose the order. Do not pick one, and do not use the Fleet plan's order.
+4. Never use Fleet's ALL (the export's "Do not use the Upgrade All button").
 
 Per component, strictly in this order:
 `vsp_health` -> `fleet_precheck` -> `fleet_wait` -> `fleet_apply` -> `fleet_wait` ->
 `vsp_health` -> report the result and mark the row done.
 
-## Phase 2: SDDC Manager instance components
+## SDDC Manager rows
 
-Start only after phase 1 is done. Never call `vsp_health` here; it is for Fleet LCM
-components only.
+Never call `vsp_health` here; it is for VCF management components only.
 
 1. **Plan the domain.** If the domain is not planned to the export's target version, call
    `sddc_plan` once for it. Never change an existing plan to a different version; stop and
    tell the user. `sddc_plan` creates no task; check it with `sddc_release`.
 2. **Find the bundle.** Call `sddc_upgradables` for the domain and target version. It
    returns the next applicable bundle; the order comes from SDDC Manager, do not choose
-   another. Only SDDC_MANAGER is handled. If the next component is NSX, vCenter or ESX,
-   stop and list it back to the user as not handled yet.
+   another. Only SDDC_MANAGER, NSX_T_MANAGER, VCENTER and HOST bundles are handled; for
+   anything else stop and list it back to the user. If the export's next step is not the one
+   SDDC Manager offers, stop and ask the user.
 3. **Per component, strictly in this order:**
    `sddc_download` (only if the download status is not SUCCESSFUL) -> `sddc_wait` ->
-   `sddc_precheck` -> `sddc_wait` -> `sddc_precheck_result` -> `sddc_upgrade` ->
-   `sddc_wait` -> report the result and mark the row done.
+   `sddc_precheck` (with the component; ESX also needs the `cluster_id`) -> `sddc_wait` ->
+   `sddc_precheck_result` -> the component's upgrade tool below -> `sddc_wait` -> check the
+   new version -> report the result and mark the row done.
    Each write tool returns an SDDC task id; pass it to `sddc_wait`. The upgrade restarts
    SDDC Manager, so `sddc_wait` can take a long while; that is expected.
    A SUCCESSFUL precheck task does not mean the checks passed: call `sddc_precheck_result`
    with the same id. Any ERROR means stop and report it. A WARNING: report it and ask the
-   user before `sddc_upgrade`.
+   user before the upgrade.
+4. **Which upgrade tool**, after the user answered the questions. Never answer them yourself.
+
+   | Bundle | Tool | Ask the user first |
+   |---|---|---|
+   | SDDC_MANAGER | `sddc_upgrade` | - |
+   | NSX_T_MANAGER, export phase `NSX Local Manager` | `sddc_upgrade_nsx` stage `manager` | NSX backup taken? |
+   | VCENTER | `sddc_upgrade_vcenter` | vCenter backup taken? Which mechanism of those offered by `sddc_upgrade_options`? For ReducedDowntimeMigration: automatic or own temporary IP? |
+   | HOST, once per cluster | `sddc_upgrade_esx` | Which cluster? Which image? Quick Boot? Maintenance window? |
+   | NSX_T_MANAGER, export phase `NSX Finalize` | `sddc_upgrade_nsx` stage `dataplane` | Maintenance window for Edge traffic? |
+
+   - Follow the export where it puts a Supervisor or other manual step between these: stop
+     there and wait until the user says it is done.
+   - vCenter with ReducedDowntimeMigration switches over by itself. A manual or scheduled
+     switchover is done in the VCF Operations UI. SDDC Manager may reject logins meanwhile;
+     UNKNOWN from `sddc_wait` is not a failure: call `sddc_task` and, if it still runs,
+     `sddc_wait` again. Afterwards ask the user to check vCenter and the Supervisor.
+   - ESX needs a cluster image with the bundle's exact ESX version in SDDC Manager. If
+     `sddc_upgrade_options` lists none, the user builds it in vSphere Lifecycle Manager, with
+     their vendor add-ons, and imports it in VCF Operations. Never pick another image.
+     The ESX step is done when every cluster of the domain is at the target.
+   - If an upgrade tool says the request may have started, do not send it again; look at
+     `sddc_upgrades`.
 
 ## Avi step
 
 Run this when the run reaches the Avi row, at the place the export gives it (it can be
-before, between or after the two phases). Do the parts in order. Do not give the manual
+anywhere in the run). Do the parts in order. Do not give the manual
 steps or call an Avi write tool until the user has confirmed interoperability.
 
 ### 1. Read the state
@@ -102,31 +186,26 @@ combination is supported. Show:
   2. Target Avi with the final target versions, and every state between, as the remaining
      steps of the export move vCenter, NSX and the Supervisor.
   3. That current Avi to target Avi is a supported upgrade hop, and which blockers apply, in
-     the Avi "Checklist for Upgrade" page of the target line (32.1:
-     https://techdocs.broadcom.com/us/en/vmware-security-load-balancing/avi-load-balancer/avi-load-balancer/32-1/vmware-avi-load-balancer-release-notes/checklist-for-upgrade-to-32-1-x.html).
+     the Avi "Checklist for Upgrade" page in the release notes of the target Avi line.
 
 Then **stop and ask the user to confirm they checked all three and they passed.** Go on only
 after an explicit yes given at this step; confirming the run plan in step 0 does not count.
 If the user is unsure, has not checked, or found a problem, stop: go no further, and do not
 reorder the export yourself.
 
-### 3. Manual: back up, download, upload
+### 3. Manual: download, upload
 
-Only these three are the user's. Fill in the real versions and FQDN.
+Only these two are the user's. Fill in the real versions and FQDN.
 
-1. **Back up** from the Avi CLI, then copy the file off the controller. Keep the passphrase;
-   the backup cannot be restored without it.
-   `export configuration type bundle full_system file /tmp/pre-upgrade.tar.gz`
-2. **Download** the controller upgrade package (`.pkg`) whose version is `avi_target_image`
+1. **Download** the controller upgrade package (`.pkg`) whose version is `avi_target_image`
    from the Broadcom support portal, and compare its checksum with the portal's. The VCF
    depot has only the install OVA (`controller-<version>.ova`); it is not an upgrade image.
-3. **Upload** it: Administration > Controller > Software > Upload From Computer. Do not
-   start the upgrade there: a UI upgrade of a 32.1.1 to 32.1.3 controller that was itself
-   upgraded to 32.1.x can roll back (https://knowledge.broadcom.com/external/article/456265).
+2. **Upload** it: Administration > Controller > Software > Upload From Computer. Do not
+   start the upgrade there; the tools run it.
 
-Stop and wait until the user says all three are done. Start no other step meanwhile.
+Stop and wait until the user says both are done. Start no other step meanwhile.
 
-### 4. Precheck, upgrade, verify
+### 4. Back up, precheck, upgrade, verify
 
 1. `avi_status`: stop if it is not healthy.
 2. `avi_images`: find the system image that matches `avi_target_image` and is uploaded. If
@@ -140,19 +219,23 @@ Stop and wait until the user says all three are done. Start no other step meanwh
      from `avi_status`. Only when the controller is already at the target.
    Use the same scope (and groups) for precheck, upgrade and wait below. Changing it means a
    new precheck.
-4. `avi_precheck` (image uuid, VCF target version, scope) -> `avi_wait` with the arguments it
+4. `avi_backup`. Show the bundle path, its sha256 and the passphrase file path, and tell the
+   user to copy both files off this machine, apart from each other. Never read or print the
+   passphrase. Anything but `VERIFIED` means stop: report it and wait for the user. A new
+   attempt at a failed or later Avi upgrade needs a new backup.
+5. `avi_precheck` (image uuid, VCF target version, scope) -> `avi_wait` with the arguments it
    returned. Anything but SUCCEEDED or WARNING means stop and report `checks_not_passed`.
    On WARNING, stop and show every warning (nodes with their tenants, code, details).
-   `SYSERR_MC_BACKUP_ERR` is a reminder, satisfied by the backup in part 3. For any
+   `SYSERR_MC_BACKUP_ERR` is a reminder, satisfied by the verified backup in 4; say so when you ask about it. For any
    other code, do not recommend accepting it. The user either fixes it and has the precheck
    run again, or explicitly accepts it. Ask about each code by name; "go on" is not enough.
-5. Tell the user what the scope covers. `system` and `service_engines` can interrupt traffic.
+6. Tell the user what the scope covers. `system` and `service_engines` can interrupt traffic.
    `system` also blocks virtual service changes until the Service Engines are done.
-6. `avi_upgrade` (same arguments, plus `accept_warnings` with exactly the codes the user
+7. `avi_upgrade` (same arguments, plus `accept_warnings` with exactly the codes the user
    accepted) -> `avi_wait` with the arguments it returned. The
    controllers restart, so errors while waiting are expected. If `avi_upgrade` says the
    request may have started, do not send it again; call `avi_status`.
-7. `avi_status` and `sddc_versions`: mark the row `Done` only when `avi_wait` returned
+8. `avi_status` and `sddc_versions`: mark the row `Done` only when `avi_wait` returned
    SUCCEEDED and `avi_status` is healthy with every controller and Service Engine group at
    the target. After a `controller` run (or a run of some groups), list the groups still
    behind and ask: upgrade them now (again from 3 with `service_engines`), or leave them. If
@@ -160,7 +243,7 @@ Stop and wait until the user says all three are done. Start no other step meanwh
    in the final table, and have the user confirm interoperability with the older Service
    Engines before the next step. If SDDC Manager still shows the old version or an unhealthy
    status, report it.
-8. Ask the user to check that virtual services and clouds are up and to run the VCF
+9. Ask the user to check that virtual services and clouds are up and to run the VCF
    configuration drift check, and wait for the answer before the next step.
 
 FAILED or UNKNOWN: mark the row `Failed`, report it and stop. Never roll back or retry.

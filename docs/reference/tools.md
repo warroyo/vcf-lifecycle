@@ -1,5 +1,22 @@
 # Tools
 
+## Tools by component
+
+| Component | Upgraded through | Tools |
+| - | - | - |
+| Fleet Lifecycle (`VCF_FLEET_LCM`), always first | Fleet Lifecycle | `fleet_precheck`, `fleet_apply`, `fleet_wait` |
+| Other VCF management components: the VCF Management Services runtime (`VSP`), VCF Operations, VCF Automation and the others in the Fleet plan, one at a time | Fleet Lifecycle | `vsp_health`, `fleet_precheck`, `fleet_apply`, `fleet_wait` |
+| SDDC Manager | SDDC Manager | `sddc_precheck`, `sddc_upgrade`, `sddc_wait` |
+| NSX Managers | SDDC Manager | `sddc_precheck`, `sddc_upgrade_nsx` stage `manager`, `sddc_wait` |
+| vCenter | SDDC Manager | `sddc_precheck`, `sddc_upgrade_vcenter`, `sddc_wait` |
+| ESX, one image-based cluster at a time | SDDC Manager | `sddc_precheck`, `sddc_upgrade_esx`, `sddc_wait` |
+| NSX Edges and finalize | SDDC Manager | `sddc_upgrade_nsx` stage `dataplane`, `sddc_wait` |
+| Avi Load Balancer | Avi controller | `avi_backup`, `avi_precheck`, `avi_upgrade`, `avi_wait` |
+| vSphere Supervisor | Not supported | - |
+
+Not supported: the optimized maintenance window, a manual or scheduled vCenter switchover,
+custom patches (custom BOM) and clusters without an image.
+
 ## Read
 
 | Tool | Returns |
@@ -24,6 +41,7 @@
 | `sddc_upgrades(limit=10)` | upgrade id, status, bundle id, task id |
 | `sddc_task(task_id)` | top-level status, current step, last few sub-tasks and error messages |
 | `sddc_versions(target_version)` | installed vCenter, NSX and ESX versions, Avi clusters (version, status), the target release's BOM versions, and the Avi controller image version to download; failed reads are listed in `errors` |
+| `sddc_upgrade_options(domain_id, target_version)` | NSX and vCenter instances, vCenter upgrade mechanisms, clusters with ESX versions, cluster images; failed reads are listed in `errors` |
 | `sddc_precheck_result(run_id, severity=None)` | `GET /v1/system/check-sets/{runId}?includeSummary=true`: status, counts per severity, first 20 ERROR and WARNING items (message and remediation, 300 characters each) |
 
 For SDDC Manager bundles `from_version` is the live version from `/sddc-managers`; the
@@ -37,6 +55,20 @@ bundle's own `fromVersion` is a placeholder.
 | `avi_images()` | image uuid, name, type, upload state |
 
 ## Write (Avi, ask for approval first)
+
+`avi_backup()` sends `POST /api/configuration/export?full_system=true` with `bundle_mode` and a
+generated passphrase, and downloads the bundle.
+
+- Files are mode 600: the bundle, a `.sha256` next to it, and the passphrase in a separate
+  folder (see [configuration](configuration.md)). The passphrase is never returned or shown.
+- VERIFIED means: `avi_config.json` matches the checksum in the bundle's manifest; the backup's
+  version is the controller's; Avi's export and reference reports have no errors; the stored
+  passphrase opens the exported files; and the counts of tenants, clouds, Service Engine
+  groups, virtual services, VsVips, pools and certificates match the controller. It does not
+  prove that a restore works.
+- Refuses when the Avi user is not a superuser, an Avi operation is running or the cluster is
+  unhealthy. Nothing is deleted on the controller, and old backups are kept.
+- Avi restores a backup only on the same base version.
 
 `avi_precheck(image_uuid, target_version, scope="system", se_group_uuids=None)` and
 `avi_upgrade` send `POST /api/upgrade`; `avi_precheck` adds `"prechecks_only": true`.
@@ -98,8 +130,15 @@ Declining or cancelling sends nothing. Each tool returns the SDDC task id, excep
 | - | - | - |
 | `sddc_plan(domain_id, target_version)` | `PATCH /v1/releases/domains/{domainId}` | `{"targetVersion": ...}` |
 | `sddc_download(bundle_id)` | `PATCH /v1/bundles/{id}` | `{"bundleDownloadSpec": {"downloadNow": true}}` |
-| `sddc_precheck(domain_id)` | `POST /v1/system/check-sets/queries`, then `POST /v1/system/check-sets` | query: `{"checkSetType": "UPGRADE", "domains": [{"domainId", "resources": [{"resourceType": "SDDC_MANAGER", "resourceTargetVersion"}]}]}`; run: `queryId`, the SDDC Manager resource with all its offered `checkSets`, `metadata.targetVersion` |
+| `sddc_precheck(domain_id, component="SDDC_MANAGER", cluster_id=None)` | `POST /v1/system/check-sets/queries`, then `POST /v1/system/check-sets` | query: `{"checkSetType": "UPGRADE", "domains": [{"domainId", "resources": [{"resourceType", "resourceId", "resourceTargetVersion"}]}]}`; run: `queryId`, the resources with all their offered `checkSets`, `metadata.targetVersion` |
 | `sddc_upgrade(domain_id, bundle_id)` | `POST /v1/upgrades` | `{"bundleId", "resourceType": "DOMAIN", "resourceUpgradeSpecs": [{"resourceId": domain_id, "upgradeNow": true}]}` |
+
+| `sddc_upgrade_nsx(domain_id, bundle_id, stage)` | `POST /v1/upgrades` | as above, plus `nsxtUpgradeUserInputSpecs: [{"nsxtId": <VIP FQDN>, "nsxtUpgradeOptions": {"isMpUpgrade", "isDatapathApplianceUpgrade"}}]`; `stage` `manager` or `dataplane` sets exactly one flag |
+| `sddc_upgrade_vcenter(domain_id, bundle_id, mechanism, temporary_ip, subnet_mask, gateway)` | `POST /v1/upgrades` | as above, plus `vcenterUpgradeUserInputSpecs: [{"resourceId": <vCenter id>, "upgradeMechanism", "temporaryNetwork", "switchoverType": "AUTOMATIC"}]` (no `switchoverType` for `InPlace`) |
+| `sddc_upgrade_esx(domain_id, bundle_id, cluster_id, image_id, quick_boot=False)` | `POST /v1/upgrades` | `{"bundleId", "resourceType": "CLUSTER", "resourceUpgradeSpecs": [{"resourceId": cluster_id, "upgradeNow": true, "personalitySpec": {"personalityId": image_id}}]}` |
+
+`sddc_precheck` for NSX, VCENTER and ESX first asks SDDC Manager which resources the domain
+has and picks them by their inventory ids; ESX is checked per cluster.
 
 `runId` is the id of the Task that `POST /v1/system/check-sets` returns (the spec calls it the
 "UUID of the task"), so `sddc_precheck` returns one id to use for both `sddc_wait` and
@@ -120,8 +159,18 @@ Custom patches are never sent. Refusals, checked before asking for approval:
 - `sddc_upgrade`, in order: an upgrade or task is not in a terminal status; the domain has
   no planned target; the bundle is not in `upgradables` for the domain and target, or is
   not AVAILABLE (this enforces SDDC Manager's order); the bundle is not an SDDC_MANAGER
-  bundle ("NSX, vCenter and ESX upgrades are not supported yet"); the bundle's download
-  status is not SUCCESSFUL.
+  bundle; the bundle's download status is not SUCCESSFUL.
+- `sddc_upgrade_nsx`, `sddc_upgrade_vcenter`, `sddc_upgrade_esx`: the same checks for their own
+  bundle type, and: the domain is planned for the optimized maintenance window; the step is not
+  in SDDC Manager's `SEQUENTIAL` order, is already `SUCCESS`, or an earlier step is not
+  `SUCCESS`.
+  - NSX and vCenter: the domain does not have exactly one instance.
+  - vCenter: the mechanism is not offered, or the temporary network is incomplete or invalid.
+  - ESX: the cluster is not in the domain, not ACTIVE or not image based; the image does not hold
+    the bundle's exact ESX version; not every host could be read; every host is at the target.
+
+A 4xx answer means the request was rejected. After any other failed POST of these three tools the
+upgrade may have started, and the tool says so.
 
 Status values are compared case-insensitively with spaces as underscores, because SDDC
 Manager returns both `Successful` and `SUCCESSFUL`. Terminal: SUCCESSFUL, FAILED,
@@ -134,7 +183,7 @@ status, reporting the current stage as progress. It gives up after 15 consecutiv
 (5xx or connection failures) and returns status `UNKNOWN`. Only the top-level task status
 counts; failed stages inside a task can recover.
 
-`sddc_wait(task_id)` does the same for `GET /v1/tasks/{id}`. It gives up after 60
-consecutive errors (connection failures, 5xx, or 401 after a re-login), about 30 minutes,
-because the SDDC Manager upgrade restarts SDDC Manager. A 404 or other 4xx ends it at once
+`sddc_wait(task_id)` does the same for `GET /v1/tasks/{id}`. It gives up after 240
+consecutive errors (connection failures or 5xx), about 2 hours, or 60 rejected logins (401 after
+a re-login), because an upgrade can restart SDDC Manager or the vCenter it logs in through. A 404 or other 4xx ends it at once
 with status `UNKNOWN`. For anything but SUCCESSFUL it returns the last sub-tasks and errors.

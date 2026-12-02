@@ -252,7 +252,7 @@ async def test_upgrade_refuses_not_downloaded(mock, make_client):
 async def test_upgrade_refuses_other_components(mock, make_client, ctype):
     routes = setup(mock, bundles=[bundle(ctype=ctype)])
     text = await refused(make_client, "sddc_upgrade", UP)
-    assert "NSX, vCenter and ESX upgrades are not supported yet" in text
+    assert f"is for {ctype}, not SDDC_MANAGER. Use sddc_upgrade_" in text
     assert sent(routes) == {}
 
 

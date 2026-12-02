@@ -22,10 +22,12 @@ from .avi import register_avi
 from .client import AviClient, FleetClient, FleetError, SddcClient
 from .config import AviSettings, SddcSettings, Settings
 from .sddc import register_sddc
+from .sddc_components import register_sddc_components
 
 INSTRUCTIONS = (
-    "Drives VMware Cloud Foundation 9.1 upgrades one component at a time: management components "
-    "through the Fleet LCM API, then SDDC Manager through the SDDC Manager API, and Avi through its controller API. The `vcf-upgrade` skill is the workflow: follow it. "
+    "Drives VMware Cloud Foundation 9.1 upgrades one component at a time: VCF management components "
+    "through the Fleet Lifecycle API, SDDC Manager, NSX, vCenter and ESX through the SDDC Manager "
+    "API, and Avi through its controller API. The `vcf-upgrade` skill is the workflow: follow it. "
     "Write tools ask the user for approval and refuse unsafe requests."
 )
 
@@ -86,7 +88,7 @@ def build_server(
     max_poll_failures: int = 15,
     sddc_client: SddcClient | None = None,
     sddc_poll_interval: float = 30.0,
-    sddc_max_poll_failures: int = 60,
+    sddc_max_poll_failures: int = 240,
     avi_client: AviClient | None = None,
     avi_poll_interval: float = 30.0,
     avi_max_poll_failures: int = 120,
@@ -121,7 +123,7 @@ def build_server(
         return avi_holder["c"]
 
     async def current_fleet_tasks() -> list[dict[str, Any]]:
-        """Fleet tasks; none when Fleet LCM is not configured at all."""
+        """Fleet tasks; none when Fleet Lifecycle is not configured at all."""
         return await fleet().tasks() if fleet().settings.host else []
 
     mcp = FastMCP("vcf-lifecycle", instructions=INSTRUCTIONS)
@@ -132,7 +134,7 @@ def build_server(
 
     @mcp.tool
     async def fleet_components() -> list[dict[str, Any]]:
-        """List Fleet LCM management components with id, type and current version."""
+        """List the VCF management components Fleet Lifecycle manages, with id, type and current version."""
         return [
             {"id": c.get("id"), "type": c.get("componentType"), "version": c.get("version")}
             for c in await fleet().components()
@@ -182,7 +184,7 @@ def build_server(
 
     @mcp.tool
     async def fleet_target_versions() -> list[dict[str, Any]]:
-        """List release versions Fleet LCM can target (GET /release-versions/target-versions)."""
+        """List release versions Fleet Lifecycle can target (GET /release-versions/target-versions)."""
         data = await fleet().get("/release-versions/target-versions")
         return [
             {
@@ -215,7 +217,7 @@ def build_server(
     async def vsp_health() -> dict[str, Any]:
         """VSP (VCF services runtime) status and node readiness.
 
-        Run before and after each management (Fleet LCM) component step.
+        Run before and after each VCF management component step (Fleet Lifecycle).
         """
         c = fleet()
         vsp = next((x for x in await c.components() if x.get("componentType") == "VSP"), None)
@@ -281,7 +283,7 @@ def build_server(
                 action=action,
             )
         except FleetError as e:
-            return f"Fleet LCM error: {e}"
+            return f"Fleet Lifecycle error: {e}"
         task_id = _task_id_from(resp)
         if task_id is None:
             return (
@@ -345,6 +347,8 @@ def build_server(
             await asyncio.sleep(poll_interval)
 
     register_sddc(mcp, sddc, sddc_poll_interval, sddc_max_poll_failures)
+
+    register_sddc_components(mcp, sddc)
 
     register_avi(mcp, avi, sddc, current_fleet_tasks, avi_poll_interval, avi_max_poll_failures)
 

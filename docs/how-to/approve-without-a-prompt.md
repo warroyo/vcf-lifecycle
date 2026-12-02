@@ -31,7 +31,7 @@ answers it, gated on a flag file so it is off unless you turn it on. Put it in t
 
 - `touch ~/.vcf-lifecycle-auto-approve` turns the bypass on; every approval from this
   server is then accepted, in the app and in the terminal. This includes Avi
-  upgrades and the precheck warnings they skip.
+  upgrades and the precheck warnings they skip, and vCenter, NSX and ESX upgrades.
 - `rm ~/.vcf-lifecycle-auto-approve` turns it off; the hook prints nothing and the normal
   prompt is used.
 - The server's own checks still run either way: one component at a time, nothing while a

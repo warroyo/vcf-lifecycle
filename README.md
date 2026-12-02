@@ -5,12 +5,19 @@
 An MCP server and a skill that let Claude Code run VMware Cloud Foundation 9.1 upgrades, one
 component at a time, in the order of your Upgrade Planner export. You approve every change.
 
+### Supported components
+
 | Component | Upgraded through |
 | - | - |
-| Management components | Fleet LCM |
+| VCF management components: Fleet Lifecycle, the VCF Management Services runtime, VCF Operations, VCF Automation and the others in the Fleet plan | Fleet Lifecycle |
 | SDDC Manager | SDDC Manager |
-| Avi Load Balancer | Avi controller. Backup, image download and upload stay with you. |
-| vCenter, NSX, ESX, Supervisor | Not handled. The skill lists them as manual steps. |
+| NSX | SDDC Manager |
+| vCenter | SDDC Manager |
+| ESX | SDDC Manager |
+| Avi Load Balancer | Avi controller |
+| vSphere Supervisor | Not supported |
+
+The tools for each component are in [tools](docs/reference/tools.md#tools-by-component).
 
 ## How it works
 
@@ -58,7 +65,10 @@ later in the terminal. The desktop app
    claude
    ```
 
-4. Run `/vcf-lifecycle:vcf-upgrade` and paste your Upgrade Planner text export.
+4. Build your plan in the [VCF Upgrade Planner](https://vmware.github.io/vcf-upgrade-planner/)
+   and click **Save .txt Plan**. Run
+   `/vcf-lifecycle:vcf-upgrade` and paste the whole file. The format is in
+   [Upgrade Planner export](docs/reference/upgrade-planner-export.md).
 
 All settings are in [configuration](docs/reference/configuration.md).
 

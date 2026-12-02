@@ -1,8 +1,8 @@
-"""Thin async clients for the Fleet LCM and SDDC Manager APIs (token handling plus JSON helpers)."""
+"""Thin async clients for the Fleet Lifecycle and SDDC Manager APIs (token handling plus JSON helpers)."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, BinaryIO
 
 import httpx
 
@@ -13,7 +13,7 @@ SDDC_API = "/v1"
 
 
 class FleetError(Exception):
-    """Raised for Fleet LCM API failures."""
+    """Raised for Fleet Lifecycle API failures."""
 
 
 class FleetClient:
@@ -151,6 +151,9 @@ class SddcClient:
         return resp.json() if resp.content else {}
 
     # Convenience reads (list endpoints return {"elements": [...]})
+    async def elements(self, path: str, **params: Any) -> list[dict[str, Any]]:
+        return (await self.get(path, **params)).get("elements") or []
+
     async def domains(self) -> list[dict[str, Any]]:
         return (await self.get("/domains")).get("elements", [])
 
@@ -265,9 +268,32 @@ class AviClient:
     async def get(self, path: str, **params: Any) -> Any:
         return (await self._request("GET", path, params=params or None)).json()
 
-    async def post(self, path: str, body: dict[str, Any]) -> Any:
-        resp = await self._request("POST", path, json=body)
+    async def post(self, path: str, body: dict[str, Any], **kwargs: Any) -> Any:
+        resp = await self._request("POST", path, json=body, **kwargs)
         return resp.json() if resp.content else {}
+
+    async def count(self, kind: str) -> int:
+        """Number of objects of this type in every tenant."""
+        return int((await self.get(f"/api/{kind}", page_size=1))["count"])
+
+    async def download(self, path: str, out: BinaryIO, timeout: float) -> None:
+        """Stream a file of the controller into out."""
+        for attempt in (1, 2):
+            headers = self._headers or await self._login()
+            async with self._http.stream(
+                "GET",
+                path,
+                headers={**headers, "X-Avi-Tenant": "admin", "Accept-Encoding": "identity"},
+                timeout=timeout,
+            ) as resp:
+                if resp.status_code == 401 and attempt == 1:
+                    self._headers = None
+                    continue
+                if resp.status_code != 200:
+                    raise AviError(f"GET {path} failed: HTTP {resp.status_code}", resp.status_code)
+                async for chunk in resp.aiter_bytes():
+                    out.write(chunk)
+                return
 
     async def _all(self, path: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

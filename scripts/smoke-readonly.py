@@ -1,4 +1,4 @@
-"""Read-only smoke test against a live Fleet LCM. Calls only the read tools (GET + token)."""
+"""Read-only smoke test against a live Fleet Lifecycle. Calls only the read tools (GET + token)."""
 
 import asyncio
 import json

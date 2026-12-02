@@ -1,4 +1,4 @@
-"""Avi Load Balancer tools: reads, approval-gated precheck and upgrade, and a wait task.
+"""Avi Load Balancer tools: reads, approval-gated backup, precheck and upgrade, and a wait task.
 
 The image is uploaded by the user. Nothing here uploads, deletes or rolls back. Warnings are
 skipped only when the user accepted each one by code.
@@ -7,6 +7,7 @@ skipped only when the user accepted each one by code.
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any, Literal
@@ -17,6 +18,7 @@ from fastmcp.dependencies import Progress
 from fastmcp.utilities.tasks import TaskConfig
 from mcp.types import InputRequiredResult
 
+from . import avi_backup as bundle
 from . import guards
 from .approval import approval
 from .client import AviClient, AviError, FleetError, SddcClient, SddcError
@@ -91,6 +93,7 @@ def register_avi(
     max_poll_failures: int = 120,
     max_unchanged_polls: int = 20,
     max_polls: int = 720,
+    export_timeout: float = 900.0,
 ) -> None:
     # ---- read tools -------------------------------------------------------------------
 
@@ -134,6 +137,103 @@ def register_avi(
         ]
 
     # ---- write tools ------------------------------------------------------------------
+
+    @mcp.tool
+    async def avi_backup(ctx: Context) -> str | InputRequiredResult:
+        """Back up the whole Avi configuration to this machine after the user approves, and
+        verify the file. The passphrase is stored in a separate file and is never returned."""
+        c = get_client()
+
+        async def counts() -> dict[str, int]:
+            return {k: await c.count(p) for k, p in bundle.COUNTED.items()}
+
+        try:
+            rows = await c.upgrade_status()
+            if not c.sees_all_tenants:
+                return f"Refused: {NOT_ALL_TENANTS}"
+            refusal = guards.avi_nothing_running(rows) or guards.avi_unhealthy(
+                await c.cluster_runtime()
+            )
+            if refusal:
+                return f"Refused: {refusal.removeprefix('Refused: ')}"
+            version = str((guards.avi_controller(rows) or {}).get("version") or "")
+            if not version:
+                return "Refused: the Avi controller did not report its version."
+            cfg = c.settings
+            path, secret = bundle.paths(cfg.backup_dir, cfg.passphrase_dir, cfg.host, version)
+            decision = await approval(
+                ctx,
+                f"Approve Avi backup?\nController: {cfg.host}\nVersion: {version}\n"
+                "Exports the configuration of every tenant, with keys and credentials encrypted.\n"
+                f"Bundle folder: {path.parent}\nPassphrase folder: {secret.parent}",
+            )
+            if isinstance(decision, InputRequiredResult):
+                return decision
+            if decision != "accept":
+                return (
+                    f"Avi backup not started: approval was not given ({decision}). "
+                    "Nothing was sent."
+                )
+            before = await counts()
+            bundle.make_dir(path.parent)
+            bundle.make_dir(secret.parent)
+            # Stored first: a bundle without its passphrase cannot be restored.
+            passphrase = bundle.new_passphrase()
+            bundle.write_private(secret, passphrase)
+        except (*READ_ERRORS, OSError, KeyError, TypeError) as e:
+            return f"Avi backup not started, a check failed: {type(e).__name__}: {e}"
+
+        try:
+            resp = await c.post(
+                "/api/configuration/export?full_system=true",
+                {"passphrase": passphrase, "bundle_mode": True},
+                timeout=export_timeout,
+            )
+        except (AviError, httpx.HTTPError, ValueError) as e:
+            secret.unlink(missing_ok=True)
+            # An Avi error body can echo the request, so it is not shown.
+            text = f"HTTP {e.status}" if isinstance(e, AviError) else type(e).__name__
+            return f"Avi backup FAILED, the export failed: {text}"
+        link = bundle.download_path(resp)
+        if link is None:
+            secret.unlink(missing_ok=True)
+            return "Avi backup FAILED: the export returned no download link for a bundle."
+
+        partial = path.with_name(path.name + ".partial")
+        try:
+            with os.fdopen(bundle.create_private(partial), "wb") as f:
+                await c.download(link, f, export_timeout)
+                f.flush()
+                os.fsync(f.fileno())
+            partial.rename(path)
+        except (AviError, httpx.HTTPError, ValueError, OSError) as e:
+            return (
+                f"Avi backup FAILED, the download failed: {type(e).__name__}: {e}\n"
+                f"Run avi_backup again. The unused passphrase file is {secret}."
+            )
+        finally:
+            partial.unlink(missing_ok=True)
+
+        try:
+            digest = await asyncio.to_thread(bundle.sha256, path)
+            bundle.write_private(path.with_name(path.name + ".sha256"), f"{digest}  {path.name}\n")
+            after = await counts()
+            found, problems = await asyncio.to_thread(
+                bundle.verify, path, passphrase, version, before, after
+            )
+        except (AviError, httpx.HTTPError, ValueError, OSError, KeyError, TypeError) as e:
+            digest = "unknown"
+            found, problems = {}, [f"verification stopped: {type(e).__name__}: {e}"]
+        lines = [
+            "Avi backup VERIFIED." if not problems else "Avi backup NOT VERIFIED. Do not upgrade.",
+            *(f"- {p}" for p in problems),
+            f"Bundle: {path}",
+            f"sha256: {digest}",
+            f"Passphrase file: {secret}",
+            f"Version: {version}",
+            "Objects: " + (", ".join(f"{k} {n}" for k, n in found.items()) or "not read"),
+        ]
+        return "\n".join(lines)
 
     async def _gated(
         ctx: Context,

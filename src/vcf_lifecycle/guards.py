@@ -35,7 +35,7 @@ def single_real_component(components: list[dict[str, Any]], component_id: str) -
     if not component_id or component_id.strip().upper() == "ALL" or "," in component_id:
         return "Refused: component_id must be one component id from fleet_components, not ALL."
     if find_component(components, component_id) is None:
-        return f"Refused: {component_id!r} is not a component id known to Fleet LCM."
+        return f"Refused: {component_id!r} is not a component id known to Fleet Lifecycle."
     return None
 
 
@@ -62,7 +62,7 @@ def fleet_lcm_first(
             return None
         wanted = target
     else:
-        # The plan does not list Fleet LCM itself; fall back to the plan's release
+        # The plan does not list Fleet Lifecycle itself; fall back to the plan's release
         # version (for example 9.1.2.0), which component builds extend (9.1.2.0.<build>).
         release = plan.get("spec", {}).get("desiredSoftware", {}).get("version")
         if not release:
@@ -91,7 +91,14 @@ SDDC_TERMINAL = {
 }
 SDDC_DOWNLOAD_BUSY = {"IN_PROGRESS", "SCHEDULED"}
 SDDC_MANAGER = "SDDC_MANAGER"
-UNSUPPORTED_COMPONENT = "NSX, vCenter and ESX upgrades are not supported yet"
+NSX_BUNDLE, VCENTER_BUNDLE, ESX_BUNDLE = "NSX_T_MANAGER", "VCENTER", "HOST"
+# The tool that upgrades each kind of bundle.
+SDDC_UPGRADE_TOOL = {
+    SDDC_MANAGER: "sddc_upgrade",
+    NSX_BUNDLE: "sddc_upgrade_nsx",
+    VCENTER_BUNDLE: "sddc_upgrade_vcenter",
+    ESX_BUNDLE: "sddc_upgrade_esx",
+}
 
 
 def sddc_status(status: str | None) -> str:
@@ -193,9 +200,18 @@ def sddc_upgrade_bundle(
     bundle_id: str,
     domain_id: str,
     target: str,
+    component: str = SDDC_MANAGER,
+    cluster_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Checks 3-5 of sddc_upgrade. Returns (bundle, None) or (None, refusal)."""
-    up = next((u for u in upgradables if u.get("bundleId") == bundle_id), None)
+    """The bundle must be next for the domain, of this component and downloaded.
+    Returns (bundle, None) or (None, refusal)."""
+    ups = [u for u in upgradables if u.get("bundleId") == bundle_id]
+    per_cluster = [u for u in ups if (u.get("resource") or {}).get("type") == "CLUSTER"]
+    if cluster_id and per_cluster:
+        ups = [u for u in per_cluster if u["resource"].get("resourceId") == cluster_id]
+        if not ups:
+            return None, f"Refused: SDDC Manager does not offer this bundle to cluster {cluster_id}."
+    up = ups[0] if ups else None
     if up is None:
         listed = ", ".join(str(u.get("bundleId")) for u in upgradables) or "none"
         return None, (
@@ -209,10 +225,12 @@ def sddc_upgrade_bundle(
     bundle = next((b for b in bundles if b.get("id") == bundle_id), None)
     if bundle is None:
         return None, f"Refused: bundle {bundle_id} was not found in /v1/bundles."
-    if sddc_bundle_type(bundle) != SDDC_MANAGER:
+    ctype = sddc_bundle_type(bundle)
+    if ctype != component:
+        tool = SDDC_UPGRADE_TOOL.get(ctype)
         return None, (
-            f"Refused: bundle {bundle_id} is for {sddc_bundle_type(bundle)}. "
-            f"{UNSUPPORTED_COMPONENT}."
+            f"Refused: bundle {bundle_id} is for {ctype}, not {component}. "
+            + (f"Use {tool}." if tool else "No tool here upgrades it.")
         )
     if sddc_status(bundle.get("downloadStatus")) != "SUCCESSFUL":
         return None, (
@@ -220,6 +238,60 @@ def sddc_upgrade_bundle(
             f"{bundle.get('downloadStatus')}). Run sddc_download and sddc_wait first."
         )
     return bundle, None
+
+
+def sddc_sequence_turn(sequences: Any, step: str) -> str | None:
+    """Refuse a step whose earlier steps in SDDC Manager's sequential order are not done."""
+    rows = sequences if isinstance(sequences, list) else (sequences or {}).get("elements") or []
+    seq = next((s for s in rows if s.get("sequenceType") == "SEQUENTIAL"), None)
+    steps = {str(c.get("type")): c for c in (seq or {}).get("components") or []}
+    if step not in steps:
+        return f"Refused: {step} is not in SDDC Manager's sequential upgrade order for this domain."
+    mine = steps[step].get("applicabilityOrder")
+    if not isinstance(mine, int):
+        return f"Refused: SDDC Manager gives no order for {step}."
+    if sddc_status(steps[step].get("applicabilityStatus")) == "SUCCESS":
+        return f"Refused: SDDC Manager reports {step} is already done."
+    for name, c in steps.items():
+        order, status = c.get("applicabilityOrder"), sddc_status(c.get("applicabilityStatus"))
+        if name != step and (not isinstance(order, int) or order < mine) and status != "SUCCESS":
+            return f"Refused: {name} comes before {step} and is {status or 'unknown'}, not SUCCESS."
+    return None
+
+
+def sddc_in_domain(items: list[dict[str, Any]], domain_id: str) -> list[dict[str, Any]]:
+    """vCenters carry `domain`, NSX clusters carry `domains`."""
+    return [
+        x
+        for x in items
+        if domain_id in {d.get("id") for d in [x.get("domain") or {}, *(x.get("domains") or [])]}
+    ]
+
+
+def sddc_cluster(
+    clusters: list[dict[str, Any]], cluster_id: str, domain_id: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    cluster = next(
+        (x for x in sddc_in_domain(clusters, domain_id) if x.get("id") == cluster_id), None
+    )
+    if cluster is None:
+        return None, f"Refused: {cluster_id!r} is not a cluster id of domain {domain_id}."
+    return cluster, None
+
+
+def sddc_image(
+    images: list[dict[str, Any]], image_id: str, version: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    image = next((p for p in images if p.get("personalityId") == image_id), None)
+    if image is None:
+        return None, f"Refused: {image_id!r} is not a cluster image id in SDDC Manager."
+    base = ((image.get("softwareInfo") or {}).get("baseImage") or {}).get("version")
+    if base != version:
+        return None, (
+            f"Refused: image {image.get('personalityName')} has ESX {base}, not {version}. "
+            "Import a cluster image with that ESX version first."
+        )
+    return image, None
 
 
 # ---- Avi Load Balancer -----------------------------------------------------------------
