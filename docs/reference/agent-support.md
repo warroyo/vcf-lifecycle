@@ -11,7 +11,7 @@ without approval.
 | - | - | - | - |
 | Claude Code (terminal) | Yes | Yes, public beta from v2.1.304 | MCP skill |
 | Claude Code (desktop app) | Received but not shown ([workaround](../how-to/approve-without-a-prompt.md)) | Not tested | MCP skill |
-| Codex | Yes, from v0.129 | Not supported (feature request) | Agent Skill (`install-skill`) |
+| Codex | Yes, from v0.129 | Not supported (feature request) | Agent Skill (`npx skills add`) |
 | VS Code (GitHub Copilot) | Yes | Not documented | MCP prompt |
 | Cursor | Yes; the prompt can fail to show in the Agents window | Not supported | MCP prompt |
 | Gemini CLI | Not documented | Not documented | MCP prompt (slash command) |
@@ -47,8 +47,8 @@ anything.
 ## Without the MCP Skills extension: load the workflow yourself
 
 Claude Code loads the `vcf-upgrade` workflow as an MCP skill. Other agents load the same
-`SKILL.md` as the `vcf-upgrade` MCP prompt, or as an Agent Skill linked with
-`vcf-lifecycle install-skill`. See
+`SKILL.md` as the `vcf-upgrade` MCP prompt, or as an Agent Skill installed with
+`npx skills add`, which must be updated by hand when the server changes. See
 [loading the workflow](../how-to/register-with-your-agent.md#loading-the-workflow).
 
 A prompt is loaded once, at the start. In a long run an agent can drop parts of it from its

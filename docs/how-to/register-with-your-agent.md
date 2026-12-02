@@ -8,11 +8,13 @@ The server reads its settings only from environment variables (see
 config. Keep passwords out of it: each example below takes them from your shell or from the
 agent's secret prompt instead.
 
-Install the server first:
+Every example runs the server with [`uvx`](https://docs.astral.sh/uv/guides/tools/), the
+usual way to run a Python MCP server: the agent starts `uvx`, which fetches the server from
+GitHub into uv's cache on first start and runs it. There is no separate install step. You need
+[uv](https://docs.astral.sh/uv/) and Python 3.12 or later.
 
-```bash
-uv tool install git+https://github.com/warroyo/vcf-lifecycle
-```
+To pick up a newer version, clear the cached copy with `uv cache clean vcf-lifecycle` and
+restart the agent.
 
 Before you choose an agent, check [agent support and limitations](../reference/agent-support.md).
 An agent needs MCP elicitation for any write, and an agent without MCP tasks needs a tool
@@ -29,7 +31,10 @@ In `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.vcf-lifecycle]
-command = "vcf-lifecycle"
+command = "uvx"
+args = ["--from", "git+https://github.com/warroyo/vcf-lifecycle", "vcf-lifecycle"]
+# Seconds. The first start fetches the server, which can exceed the default of 10.
+startup_timeout_sec = 120
 # Passed through from the shell that starts Codex; only the names are stored here.
 env_vars = ["VCF_PASSWORD", "VCF_SDDC_PASSWORD", "VCF_AVI_PASSWORD"]
 # Seconds. The default of 60 cancels every wait tool.
@@ -62,7 +67,8 @@ storage:
   "servers": {
     "vcf-lifecycle": {
       "type": "stdio",
-      "command": "vcf-lifecycle",
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/warroyo/vcf-lifecycle", "vcf-lifecycle"],
       "env": {
         "VCF_FLEET_LCM_HOST": "https://fleetlcm.example.com",
         "VCF_PASSWORD": "${input:vcf-password}",
@@ -90,7 +96,8 @@ In `~/.cursor/mcp.json`, reading the passwords from the environment Cursor was s
   "mcpServers": {
     "vcf-lifecycle": {
       "type": "stdio",
-      "command": "vcf-lifecycle",
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/warroyo/vcf-lifecycle", "vcf-lifecycle"],
       "env": {
         "VCF_FLEET_LCM_HOST": "https://fleetlcm.example.com",
         "VCF_PASSWORD": "${env:VCF_PASSWORD}",
@@ -116,7 +123,8 @@ In `~/.gemini/settings.json`. Gemini CLI expands `$VAR` in `env` from its own en
 {
   "mcpServers": {
     "vcf-lifecycle": {
-      "command": "vcf-lifecycle",
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/warroyo/vcf-lifecycle", "vcf-lifecycle"],
       "timeout": 14400000,
       "env": {
         "VCF_FLEET_LCM_HOST": "https://fleetlcm.example.com",
@@ -138,31 +146,34 @@ from the server's prompt.
 
 ## Any other agent
 
-Most agents take the same JSON shape: a server named `vcf-lifecycle`, the command
-`vcf-lifecycle`, and the variables from [configuration](../reference/configuration.md) in
+Most agents take the same JSON shape: a server named `vcf-lifecycle`, the command `uvx` with
+the arguments `--from git+https://github.com/warroyo/vcf-lifecycle vcf-lifecycle`, and the variables from [configuration](../reference/configuration.md) in
 `env`. Use the agent's own way to read passwords from the environment or a secret store.
 
 ## Loading the workflow
 
-`SKILL.md` in the installed package is the only copy of the workflow. The server offers it
-two ways, and the Agent Skill below links to the same file, so all three stay in step when you
-upgrade the server:
+`SKILL.md` is the only copy of the workflow. Agents reach it one of three ways:
 
-- **As an MCP skill** (`skill://vcf-upgrade/SKILL.md`, the MCP Skills extension). Claude Code
-  shows it as `/vcf-lifecycle:vcf-upgrade`. Few other agents support this extension yet.
-- **As an MCP prompt** named `vcf-upgrade`, for agents that list MCP prompts. Its optional
-  `planner_export` argument takes the Upgrade Planner text; you can also paste the export
-  after the prompt loads.
+- **As an MCP skill** (`skill://vcf-upgrade/SKILL.md`, the MCP Skills extension), served by
+  the running server, so it always matches the server version. Claude Code shows it as
+  `/vcf-lifecycle:vcf-upgrade`. Few other agents support this extension yet.
+- **As an MCP prompt** named `vcf-upgrade`, also served by the server, for agents that list
+  MCP prompts. Its optional `planner_export` argument takes the Upgrade Planner text; you can
+  also paste the export after the prompt loads.
+- **As an Agent Skill** installed from this repo, for agents that read skills from a folder.
 
 ### The workflow as an Agent Skill
 
-For agents that read [Agent Skills](https://agentskills.io) from a folder, Codex for one, link
-the packaged skill into that folder:
+For agents that read [Agent Skills](https://agentskills.io) from a folder, Codex for one,
+install it with the [skills CLI](https://github.com/vercel-labs/skills):
 
 ```bash
-vcf-lifecycle install-skill                  # links ~/.agents/skills/vcf-upgrade
-vcf-lifecycle install-skill ~/.codex/skills  # or another skills folder
+npx skills add warroyo/vcf-lifecycle --skill vcf-upgrade -g -a codex
 ```
 
-It is a symbolic link to the installed package, so `uv tool upgrade vcf-lifecycle` updates the
-skill too. Run it again if you reinstall the server with a different Python version.
+`-a` names the agent; repeat it for more than one. This copies `SKILL.md` into the agent's
+skills folder, so it does not follow server upgrades on its own: run `npx skills update` when
+you update the server.
+
+Do not install it this way for Claude Code. Claude Code already loads the skill from the
+server, and a second copy shows up as a separate `/vcf-upgrade` that can fall behind.

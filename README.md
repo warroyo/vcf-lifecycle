@@ -44,13 +44,8 @@ and others see [register with your agent](docs/how-to/register-with-your-agent.m
 [agent support and limitations](docs/reference/agent-support.md). The Claude
 Code desktop app [does not show the approval prompt](docs/how-to/approve-without-a-prompt.md).
 
-1. Install the server:
-
-   ```bash
-   uv tool install git+https://github.com/warroyo/vcf-lifecycle
-   ```
-
-2. Register it. SDDC Manager and Avi are optional; Avi upgrades need all three hosts:
+1. Register the server. `uvx` fetches and runs it, so there is no separate install step.
+   SDDC Manager and Avi are optional; Avi upgrades need all three hosts:
 
    ```bash
    claude mcp add vcf-lifecycle \
@@ -59,17 +54,17 @@ Code desktop app [does not show the approval prompt](docs/how-to/approve-without
      -e VCF_SDDC_USERNAME=administrator@vsphere.local \
      -e VCF_AVI_HOST=https://avi.example.com \
      -e VCF_CA_FILE=/path/to/ca.pem \
-     -- vcf-lifecycle
+     -- uvx --from git+https://github.com/warroyo/vcf-lifecycle vcf-lifecycle
    ```
 
-3. Put the passwords in the shell that starts Claude Code, then start it:
+2. Put the passwords in the shell that starts Claude Code, then start it:
 
    ```bash
    export VCF_PASSWORD=... VCF_SDDC_PASSWORD=... VCF_AVI_PASSWORD=...
    claude
    ```
 
-4. Build your plan in the [VCF Upgrade Planner](https://vmware.github.io/vcf-upgrade-planner/)
+3. Build your plan in the [VCF Upgrade Planner](https://vmware.github.io/vcf-upgrade-planner/)
    and click **Save .txt Plan**. Run
    `/vcf-lifecycle:vcf-upgrade` (or your agent's way to load the `vcf-upgrade` prompt) and
    paste the whole file. The format is in

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -377,25 +376,7 @@ def build_server(
 mcp = build_server()
 
 
-def install_skill(skills_dir: Path) -> str:
-    """Link the packaged vcf-upgrade skill into an Agent Skills folder, so it follows upgrades."""
-    source = SKILL_FILE.parent
-    link = skills_dir.expanduser() / source.name
-    if link.exists() and not link.is_symlink():
-        raise SystemExit(f"{link} exists and is not a link; remove it first.")
-    link.parent.mkdir(parents=True, exist_ok=True)
-    link.unlink(missing_ok=True)
-    link.symlink_to(source, target_is_directory=True)
-    return f"Linked {link} -> {source}"
-
-
 def main() -> None:
-    args = sys.argv[1:]
-    if args[:1] == ["install-skill"]:
-        print(install_skill(Path(args[1] if len(args) > 1 else "~/.agents/skills")))
-        return
-    if args:
-        raise SystemExit("usage: vcf-lifecycle [install-skill [SKILLS_DIR]]")
     mcp.run()
 
 
