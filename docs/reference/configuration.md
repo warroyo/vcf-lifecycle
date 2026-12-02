@@ -16,9 +16,10 @@
 | `VCF_CA_FILE` | none | CA bundle for TLS verification (all three APIs) |
 | `VCF_INSECURE` | `false` | `true` skips TLS verification (all three APIs) |
 
-The server reads these from its environment. A password set with `claude mcp add -e` is stored
-in plain text in `~/.claude.json`; a password exported in the shell that starts Claude Code is
-inherited instead.
+The server reads these from its environment only; it does not read a `.env` file. Set them in
+your agent's MCP server config, and take the passwords from your shell or the agent's secret
+prompt rather than writing them into that config.
+[Register with your agent](../how-to/register-with-your-agent.md) shows how for each agent.
 
 With no `VCF_SDDC_MANAGER_HOST` the `sddc_*` tools return an error, and with no `VCF_AVI_HOST`
 the `avi_*` tools do. `avi_precheck` and `avi_upgrade` also need Fleet Lifecycle

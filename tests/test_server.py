@@ -51,6 +51,16 @@ async def test_lists_tools_and_skills(server):
         assert "Do not reorder" in (body.decode() if isinstance(body, bytes) else body)
 
 
+async def test_skill_is_also_a_prompt(server):
+    async with Client(server) as c:
+        assert "vcf-upgrade" in {p.name for p in await c.list_prompts()}
+        bare = (await c.get_prompt("vcf-upgrade")).messages[0].content.text
+        assert "Do not reorder" in bare and not bare.startswith("---")
+        assert "## Upgrade Planner export" not in bare
+        filled = await c.get_prompt("vcf-upgrade", {"planner_export": "Target: 9.1.0.0"})
+        assert filled.messages[0].content.text.endswith("Target: 9.1.0.0\n```")
+
+
 async def test_read_tools(mock, server):
     mock.get(f"{API}/components").mock(return_value=httpx.Response(200, json=COMPONENTS))
     mock.get(f"{API}/components/vsp-1/status").mock(
