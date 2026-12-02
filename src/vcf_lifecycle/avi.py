@@ -207,9 +207,11 @@ def register_avi(
                 os.fsync(f.fileno())
             partial.rename(path)
         except (AviError, httpx.HTTPError, ValueError, OSError) as e:
+            # A retry makes a new export with a new passphrase, so this one matches nothing.
+            secret.unlink(missing_ok=True)
             return (
                 f"Avi backup FAILED, the download failed: {type(e).__name__}: {e}\n"
-                f"Run avi_backup again. The unused passphrase file is {secret}."
+                "The passphrase file was removed. Run avi_backup again."
             )
         finally:
             partial.unlink(missing_ok=True)

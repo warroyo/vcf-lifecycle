@@ -218,10 +218,10 @@ async def test_failed_export_leaks_and_leaves_nothing(backup, dirs, post):
     assert not files(dirs[0]) and not files(dirs[1])
 
 
-async def test_failed_download_keeps_no_bundle(backup, dirs):
+async def test_failed_download_keeps_no_bundle_or_passphrase(backup, dirs):
     out, _, _ = await backup(download=lambda r: httpx.Response(500))
     assert out.startswith("Avi backup FAILED") and "HTTP 500" in out
-    assert not files(dirs[0]) and len(files(dirs[1])) == 1
+    assert not files(dirs[0]) and not files(dirs[1])
 
 
 async def test_download_logs_in_again_once(backup):
