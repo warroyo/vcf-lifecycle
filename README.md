@@ -28,9 +28,12 @@ The tools for each component are in [tools](docs/reference/tools.md#tools-by-com
 2. For each component it runs the precheck, then the upgrade. Each write tool checks the live
    state, refuses if the call is not safe, and asks for your approval before it sends
    anything.
-3. Waits run as background MCP tasks, so the session stays free while an upgrade runs.
+3. Waits run as background MCP tasks when the agent supports them, so the session stays free
+   while an upgrade runs.
 4. At an Avi step the skill pauses for you to check interoperability and upload the image.
 5. The run stops on any failure. Nothing is retried or rolled back.
+
+![The run plan the skill shows after reading an Upgrade Planner export and the live state](docs/images/run-plan.png)
 
 ![Claude Code asking for approval before applying the VCF_SDDC_LCM upgrade](docs/images/approval-prompt.png)
 
