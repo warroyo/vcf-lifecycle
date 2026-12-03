@@ -85,6 +85,17 @@ class FleetClient:
         return await self.get(f"/tasks/{task_id}")
 
 
+def _sddc_error_detail(resp: httpx.Response) -> str:
+    """errorCode and message from an SDDC Manager error body, or "" if it has neither."""
+    try:
+        data = resp.json()
+    except ValueError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return ": ".join(str(data[k]) for k in ("errorCode", "message") if data.get(k))
+
+
 class SddcError(Exception):
     """Raised for SDDC Manager API failures. `status` is the HTTP status, if there was one."""
 
@@ -135,7 +146,11 @@ class SddcClient:
                 continue
             break
         if resp.status_code >= 400:
-            raise SddcError(f"{method} {path} failed: HTTP {resp.status_code}", resp.status_code)
+            detail = _sddc_error_detail(resp)
+            raise SddcError(
+                f"{method} {path} failed: HTTP {resp.status_code}" + (f" {detail}" if detail else ""),
+                resp.status_code,
+            )
         return resp
 
     async def get(self, path: str, **params: Any) -> Any:

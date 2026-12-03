@@ -123,7 +123,7 @@ async def test_nsx_sets_exactly_one_flag(mock, make_client, case, manager):
                 "switchoverType": "AUTOMATIC",
             },
         ),
-        (INPLACE, {}, {"temporaryNetwork": {"networkMode": "AUTOMATIC"}}),
+        (INPLACE, {}, {}),
     ],
 )
 async def test_vcenter_body(mock, make_client, case, extra, spec):
@@ -250,7 +250,10 @@ async def test_failed_read_sends_nothing(mock, make_client):
 @pytest.mark.parametrize(
     "answer,why",
     [
-        ({"return_value": httpx.Response(400, json={"message": "bad"})}, "rejected"),
+        (
+            {"return_value": httpx.Response(400, json={"errorCode": "BAD_SPEC", "message": "bad"})},
+            "rejected the NSX manager upgrade in domain MGMT: POST /upgrades failed: HTTP 400 BAD_SPEC: bad",
+        ),
         ({"return_value": httpx.Response(502)}, "may have started"),
         ({"side_effect": httpx.ReadTimeout("slow")}, "may have started"),
     ],

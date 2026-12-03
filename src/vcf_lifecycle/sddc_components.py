@@ -26,10 +26,13 @@ def _temporary_network(
     mechanism: str, ip: str | None, mask: str | None, gateway: str | None
 ) -> tuple[dict[str, Any], str | None]:
     given = [ip, mask, gateway]
+    if mechanism == "InPlace":
+        # SDDC Manager rejects any temporaryNetwork for InPlace, AUTOMATIC included.
+        if any(given):
+            return {}, "Refused: an InPlace upgrade uses no temporary address."
+        return {}, None
     if not any(given):
         return {"networkMode": "AUTOMATIC"}, None
-    if mechanism == "InPlace":
-        return {}, "Refused: an InPlace upgrade uses no temporary address."
     if not all(given):
         return {}, "Refused: give temporary_ip, subnet_mask and gateway, or none of them."
     try:
@@ -300,8 +303,9 @@ def register_sddc_components(mcp: FastMCP, get_client: Callable[[], SddcClient])
         spec: dict[str, Any] = {
             "resourceId": vc.get("id"),
             "upgradeMechanism": mechanism,
-            "temporaryNetwork": network,
         }
+        if network:
+            spec["temporaryNetwork"] = network
         if mechanism == "ReducedDowntimeMigration":
             spec["switchoverType"] = "AUTOMATIC"
         body = {**_domain_body(bundle_id, domain_id), "vcenterUpgradeUserInputSpecs": [spec]}
