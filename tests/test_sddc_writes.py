@@ -6,7 +6,14 @@ from conftest import BUNDLE, DOMAIN, SDDC
 
 DOMAINS = {"elements": [{"id": DOMAIN, "name": "MGMT", "type": "MANAGEMENT", "status": "ACTIVE"}]}
 NO_PLAN = {"domainId": DOMAIN, "targetVersion": "", "patches": [], "isCustomizedBom": False}
-PLANNED = {**NO_PLAN, "targetVersion": "9.1.2.0"}
+# What SDDC Manager returns after a plain plan: it adds its own SDDC_MANAGER patch entry.
+SDDC_TARGET = "9.1.2.0.25936686"
+PLANNED = {
+    **NO_PLAN,
+    "targetVersion": "9.1.2.0",
+    "targetSddcManagerVersion": SDDC_TARGET,
+    "patches": [{"productType": "SDDC_MANAGER", "version": SDDC_TARGET}],
+}
 FUTURE = {"elements": [{"version": "9.1.2.0", "product": "VCF", "isApplicable": True}]}
 UPGRADABLES = {
     "elements": [{"bundleId": BUNDLE, "bundleType": "SDDC_MANAGER", "status": "AVAILABLE"}]
@@ -304,6 +311,33 @@ async def test_plan_refuses_customized_bom(mock, make_client):
     routes = setup(mock, release={**NO_PLAN, "isCustomizedBom": True})
     await refused(make_client, "sddc_plan", {"domain_id": DOMAIN, "target_version": "9.1.2.0"})
     assert sent(routes) == {}
+
+
+@pytest.mark.parametrize(
+    "patches",
+    [
+        [{"productType": "NSX_T_MANAGER", "version": "9.1.2.0.1"}],
+        [{"productType": "SDDC_MANAGER", "version": "9.1.2.0.99999999"}],
+        [
+            {"productType": "SDDC_MANAGER", "version": SDDC_TARGET},
+            {"productType": "VCENTER", "version": "9.1.2.0.1"},
+        ],
+    ],
+)
+async def test_plan_and_upgrade_refuse_custom_patches(mock, make_client, patches):
+    routes = setup(mock, release={**PLANNED, "patches": patches})
+    assert "custom patches" in await refused(make_client, "sddc_upgrade", UP)
+    assert "custom patches" in await refused(
+        make_client, "sddc_plan", {"domain_id": DOMAIN, "target_version": "9.1.2.0"}
+    )
+    assert sent(routes) == {}
+
+
+async def test_release_ignores_sddc_manager_own_patch_entry(mock, make_client):
+    setup(mock, release=PLANNED)
+    async with make_client() as c:
+        r = await c.call_tool("sddc_release", {"domain_id": DOMAIN})
+    assert r.structured_content["has_patches"] is False
 
 
 @pytest.mark.parametrize("status", ["SUCCESSFUL", "IN_PROGRESS", "SCHEDULED"])
