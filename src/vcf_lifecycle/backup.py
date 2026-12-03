@@ -147,6 +147,17 @@ def _newest(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     return max(rows, key=lambda r: r.get("start_time") or 0, default=None)
 
 
+async def domain_vcenter(s: SddcClient, domain_id: str) -> tuple[dict[str, Any], str | None]:
+    """The one vCenter of a domain, as SDDC Manager lists it, plus the domain name."""
+    domain, refusal = await _lookup(s, domain_id)
+    if refusal or domain is None:
+        return {}, refusal
+    found = guards.sddc_in_domain(await s.elements("/vcenters"), domain_id)
+    if len(found) != 1 or not found[0].get("fqdn"):
+        return {}, f"Refused: expected one vCenter in the domain, found {len(found)}."
+    return {**found[0], "domain_name": domain.get("name")}, None
+
+
 def register_backup(
     mcp: FastMCP,
     get_sddc: Callable[[], SddcClient],
@@ -158,14 +169,7 @@ def register_backup(
     max_unchanged_polls: int = 10,
 ) -> None:
     async def vcenter_of(domain_id: str) -> tuple[dict[str, Any], str | None]:
-        s = get_sddc()
-        domain, refusal = await _lookup(s, domain_id)
-        if refusal or domain is None:
-            return {}, refusal
-        found = guards.sddc_in_domain(await s.elements("/vcenters"), domain_id)
-        if len(found) != 1 or not found[0].get("fqdn"):
-            return {}, f"Refused: expected one vCenter in the domain, found {len(found)}."
-        return {**found[0], "domain_name": domain.get("name")}, None
+        return await domain_vcenter(get_sddc(), domain_id)
 
     async def nsx_of(domain_id: str) -> tuple[dict[str, Any], str | None]:
         s = get_sddc()

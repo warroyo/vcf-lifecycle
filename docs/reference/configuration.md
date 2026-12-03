@@ -13,7 +13,7 @@
 | `VCF_AVI_PASSWORD` | none | Avi login password |
 | `VCF_AVI_BACKUP_DIR` | `~/avi-backups` | Folder for Avi backup bundles |
 | `VCF_AVI_PASSPHRASE_DIR` | `~/.config/vcf-lifecycle/avi-passphrases` | Folder for backup passphrases; must not be inside the bundle folder, or the reverse |
-| `VCF_VCENTER_USERNAME` | `VCF_SDDC_USERNAME` | vCenter login for `vcenter_backup` and `backup_status`; the host comes from SDDC Manager |
+| `VCF_VCENTER_USERNAME` | `VCF_SDDC_USERNAME` | vCenter login for `vcenter_backup`, `backup_status` and the `supervisor_*` tools; the host comes from SDDC Manager. The Supervisor upgrade needs the Namespaces.Upgrade privilege |
 | `VCF_VCENTER_PASSWORD` | `VCF_SDDC_PASSWORD` | vCenter login password |
 | `VCF_NSX_USERNAME` | `admin` | NSX Manager login for `nsx_backup` and `backup_status`; the host comes from SDDC Manager |
 | `VCF_NSX_PASSWORD` | none | NSX Manager login password |
@@ -28,4 +28,4 @@ prompt rather than writing them into that config.
 
 With no `VCF_SDDC_MANAGER_HOST` the `sddc_*` tools return an error, and with no `VCF_AVI_HOST`
 the `avi_*` tools do. `avi_precheck` and `avi_upgrade` also need Fleet Lifecycle
-and SDDC Manager. The backup tools need SDDC Manager to find the vCenter and NSX of a domain.
+and SDDC Manager. The backup and Supervisor tools need SDDC Manager to find the vCenter and NSX of a domain.

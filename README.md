@@ -17,7 +17,7 @@ Codex, VS Code, Cursor, Gemini CLI and others.
 | vCenter | SDDC Manager |
 | ESX | SDDC Manager |
 | Avi Load Balancer | Avi controller |
-| vSphere Supervisor | Not supported |
+| vSphere Supervisor | vCenter |
 
 The tools for each component are in [tools](docs/reference/tools.md#tools-by-component).
 
@@ -30,9 +30,11 @@ The tools for each component are in [tools](docs/reference/tools.md#tools-by-com
    anything.
 3. Waits run as background MCP tasks, so the session stays free while an upgrade runs.
 4. At an Avi step the skill pauses for you to check interoperability and upload the image.
-5. Before the NSX and vCenter upgrades it shows the age of the last backup and can take a new
+5. At a Supervisor step it pauses for you to check VKS and VKr interoperability, then runs
+   vCenter's Supervisor precheck and upgrade.
+6. Before the NSX and vCenter upgrades it shows the age of the last backup and can take a new
    one, to SDDC Manager's backup location by default.
-6. The run stops on any failure. Nothing is retried or rolled back.
+7. The run stops on any failure. Nothing is retried or rolled back.
 
 ![Claude Code asking for approval before applying the VCF_SDDC_LCM upgrade](docs/images/approval-prompt.png)
 

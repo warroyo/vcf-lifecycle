@@ -12,10 +12,11 @@
 | ESX, one image-based cluster at a time | SDDC Manager | `sddc_precheck`, `sddc_upgrade_esx`, `sddc_wait` |
 | NSX Edges and finalize | SDDC Manager | `sddc_upgrade_nsx` stage `dataplane`, `sddc_wait` |
 | Avi Load Balancer | Avi controller | `avi_backup`, `avi_precheck`, `avi_upgrade`, `avi_wait` |
-| vSphere Supervisor | Not supported | - |
+| vSphere Supervisor, one Supervisor at a time | vCenter | `supervisor_status`, `supervisor_precheck`, `supervisor_wait_precheck`, `supervisor_upgrade`, `supervisor_wait` |
 
 Not supported: the optimized maintenance window, a manual or scheduled vCenter switchover,
-custom patches (custom BOM) and clusters without an image.
+custom patches (custom BOM), clusters without an image, and VKS or Supervisor Service
+upgrades.
 
 ## Read
 
@@ -52,6 +53,16 @@ bundle's own `fromVersion` is a placeholder.
 | Tool | Returns |
 | - | - |
 | `backup_status(domain_id)` | SDDC Manager's backup location (`GET /v1/system/backup-configuration`, no password); the domain's vCenter with its schedule count, running backup jobs and newest successful job (end time, age in hours, location, size) from `GET /api/appliance/recovery/backup/job/details`; the domain's NSX with its backup target, current operation and newest successful cluster backup with its age, from `/api/v1/cluster/backups/{config,status,history}`. Failed reads are listed in `errors` |
+
+## Read (Supervisor)
+
+| Tool | Returns |
+| - | - |
+| `supervisor_status(domain_id, target_version=None)` | the domain's vCenter, and for each Supervisor on it: name, `config_status`, `kubernetes_status`, upgrade `state` (READY, INPROGRESS, ERROR), current, desired and available versions, last upgrade date, and the precheck results per target version with counts of errors, warnings, info and unknown conditions. With `target_version`, also vCenter's compatibility check of that version (COMPATIBLE, COMPATIBLE_AND_DEGRADED or INCOMPATIBLE, with reasons and degraded capabilities). Failed reads are listed in `errors` |
+
+Supervisor versions are vCenter's own strings, for example
+`v1.34.11+vmware.5-vsc9.1.2.0-25946533`: the Kubernetes version, then `vsc` and the VCF
+release.
 
 ## Read (Avi)
 
@@ -109,6 +120,54 @@ Any failed read refuses.
 `avi_wait(operation, image_name, since, scope, se_group_uuids)` returns SUCCEEDED, WARNING, FAILED or UNKNOWN. It
 ignores results older than `since`, tolerates 120 consecutive errors (about an hour), and
 stops after three rejected logins so it cannot lock the account.
+
+## Write (Supervisor, ask for approval first)
+
+The domain's vCenter is looked up in SDDC Manager (`/v1/vcenters`) and logged in to with
+`VCF_VCENTER_USERNAME` (see [configuration](configuration.md)). All paths are under
+`/api/vcenter/namespace-management/software/supervisors`.
+
+| Tool | Request | Body |
+| - | - | - |
+| `supervisor_precheck(domain_id, supervisor_id, target_version)` | `POST /{supervisor}/prechecks?action=run` | `{"target_version"}` |
+| `supervisor_upgrade(domain_id, supervisor_id, target_version, accept_warnings=None)` | `POST /upgrades/jobs/{supervisor}` | `{"desired_version"}`, plus `"ignore_precheck_warnings": true` when the precheck has warnings and all are accepted |
+
+Both first send `POST /versions/{version}?action=check-compatibility&supervisor=<id>`, which
+changes nothing. The approval names the domain, vCenter, Supervisor, current and target version,
+the compatibility and any degraded capabilities.
+
+Refusals, checked before asking for approval:
+
+- Both: an SDDC Manager task or upgrade is running; the Supervisor is not on the domain's
+  vCenter; it is already at the target; the target is not in its `available_versions`; vCenter
+  reports the target INCOMPATIBLE.
+- `supervisor_precheck`: the Supervisor is upgrading (state INPROGRESS).
+- `supervisor_upgrade`: the state is not READY, or the Supervisor is not `config_status`
+  RUNNING and `kubernetes_status` READY; no precheck result exists for the target; the result
+  is not SUCCEEDED or WARNING, or has an ERROR or UNKNOWN condition; a warning's condition type
+  is not in `accept_warnings`.
+
+A 4xx answer means the request was rejected. After any other failed POST the precheck or
+upgrade may have started, and the tool says so.
+
+`supervisor_wait_precheck(domain_id, supervisor_id, target_version, since=None)` polls
+`GET /{supervisor}/prechecks` until the result for the target is no longer RUNNING. It returns
+the status (SUCCEEDED, WARNING, ERROR or UNKNOWN) and the conditions that did not pass, as
+`errors`, `warnings`, `info` and `unknown`. A FALSE condition without a severity counts as an
+error. `since` is the time `supervisor_precheck` returned. When no condition changed after it
+and the run was never seen RUNNING, the wait waits up to 10 polls for a newer result, then
+returns the one it has with a `note` that it may be from an earlier run.
+
+`supervisor_wait(domain_id, supervisor_id, target_version)` polls `GET /upgrades/{supervisor}`:
+
+| Supervisor | Result |
+| - | - |
+| INPROGRESS | keeps waiting; progress shows the percentage and message |
+| READY at the target | SUCCEEDED, or UNHEALTHY unless the Supervisor is then RUNNING and READY |
+| ERROR | FAILED, with the messages and the control plane components that did not pass |
+| READY at another version | UNKNOWN: after the upgrade ran, or after 10 polls when it never started |
+
+It tolerates 120 consecutive errors (about an hour).
 
 ## Write (vCenter and NSX backups, ask for approval first)
 
