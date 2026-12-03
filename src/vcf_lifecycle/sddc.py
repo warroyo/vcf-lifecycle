@@ -212,7 +212,7 @@ def register_sddc(
             "domain_id": r.get("domainId", domain_id),
             "target_version": r.get("targetVersion"),
             "target_sddc_manager_version": r.get("targetSddcManagerVersion"),
-            "has_patches": bool(r.get("patches")),
+            "has_patches": guards.sddc_has_custom_patches(r),
             "is_customized_bom": r.get("isCustomizedBom"),
         }
 

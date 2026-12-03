@@ -136,8 +136,25 @@ def sddc_planned_target(release: dict[str, Any]) -> str | None:
     return release.get("targetVersion") or None
 
 
+def sddc_has_custom_patches(release: dict[str, Any]) -> bool:
+    """True when the plan's patches hold anything SDDC Manager did not add on its own.
+
+    Planning a plain target release makes SDDC Manager add one SDDC_MANAGER entry at
+    targetSddcManagerVersion to `patches`. That entry is not a custom patch.
+    """
+    sddc_target = release.get("targetSddcManagerVersion")
+    return any(
+        not (
+            p.get("productType") == "SDDC_MANAGER"
+            and sddc_target
+            and p.get("version") == sddc_target
+        )
+        for p in release.get("patches") or []
+    )
+
+
 def sddc_no_custom_bom(release: dict[str, Any]) -> str | None:
-    if release.get("isCustomizedBom") or release.get("patches"):
+    if release.get("isCustomizedBom") or sddc_has_custom_patches(release):
         return (
             "Refused: this domain's plan has a customized BOM or custom patches. "
             "Those are not supported here; change it in the SDDC Manager UI."

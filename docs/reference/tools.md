@@ -165,7 +165,8 @@ COMPLETED_WITH_FAILURE with no parsed ERROR, an extra ERROR item says so.
 
 Custom patches are never sent. Refusals, checked before asking for approval:
 
-- `sddc_plan`: the domain's plan has custom patches; the domain is already planned to a
+- `sddc_plan`: the domain's plan has custom patches (the SDDC_MANAGER entry that SDDC
+  Manager adds itself, at `targetSddcManagerVersion`, does not count); the domain is already planned to a
   different version (changing a plan is done in the SDDC Manager UI; the same version is a
   no-op); an upgrade or task is running; the version is not in
   `/releases/domains/{id}/future-releases` or is not applicable.
