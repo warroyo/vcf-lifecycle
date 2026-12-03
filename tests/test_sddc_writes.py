@@ -224,11 +224,13 @@ async def test_upgrade_refuses_running_task(mock, make_client, status):
     assert sent(routes) == {}
 
 
-async def test_finished_tasks_do_not_block(mock, make_client):
+# /v1/upgrades reports a finished SDDC Manager upgrade as COMPLETED_WITH_SUCCESS (#12).
+@pytest.mark.parametrize("upgrade_status", ["COMPLETED_WITH_WARNING", "COMPLETED_WITH_SUCCESS"])
+async def test_finished_tasks_do_not_block(mock, make_client, upgrade_status):
     routes = setup(
         mock,
         tasks=[{"id": "t1", "status": "Successful"}, {"id": "t2", "status": "FAILED"}],
-        upgrades=[{"id": "u1", "status": "COMPLETED_WITH_WARNING"}],
+        upgrades=[{"id": "u1", "status": upgrade_status}],
     )
     assert "task-u" in await call(make_client, "sddc_upgrade", UP, mode="legacy")
     assert sent(routes) == {"upgrade": 1}

@@ -314,7 +314,8 @@ async def test_precheck_finds_the_resource_by_its_id(mock, make_client, case, ar
     run = json.loads(routes["precheck"].calls[0].request.content)
     assert [(r["resourceType"], r["resourceId"]) for r in run["resources"]] == [(rtype, rid)]
     assert run["resources"][0]["checkSets"] == ([{"checkSetId": f"cs-{rid}"}] if ids else [{}])
-    assert run["metadata"] == {"targetVersion": VERSION}
+    # metadata.targetVersion is the VCF release; the build would fail with HTTP 500 (#11).
+    assert run["metadata"] == {"targetVersion": "9.1.2.0"}
 
 
 async def test_precheck_refuses_a_component_that_is_not_next(mock, make_client):

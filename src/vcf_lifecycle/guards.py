@@ -78,9 +78,11 @@ def fleet_lcm_first(
 
 # ---- SDDC Manager ----------------------------------------------------------------------
 
+# Statuses that mean a task or upgrade finished well. /v1/upgrades reports a finished
+# upgrade as COMPLETED_WITH_SUCCESS while its task says SUCCESSFUL.
+SDDC_SUCCESS = {"SUCCESSFUL", "SUCCESS", "COMPLETED_WITH_SUCCESS"}
 SDDC_TERMINAL = {
-    "SUCCESSFUL",
-    "SUCCESS",
+    *SDDC_SUCCESS,
     "FAILED",
     "CANCELLED",
     "CANCELED",
