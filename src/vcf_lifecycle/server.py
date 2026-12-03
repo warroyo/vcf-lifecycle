@@ -79,6 +79,31 @@ def _current_stage(task: dict[str, Any]) -> str:
     return "no stages yet"
 
 
+PLAN_EXECUTION_SUFFIX = "_PLAN_EXECUTION"
+
+
+def _is_plan_execution(task: dict[str, Any]) -> bool:
+    return str(task.get("name") or "").upper().endswith(PLAN_EXECUTION_SUFFIX)
+
+
+def _component_task_ids(plan_task: dict[str, Any], tasks: list[dict[str, Any]]) -> list[str]:
+    """Ids of the component tasks a plan execution started.
+
+    Fleet lists them in the plan task's `subTasks`, and each one names the plan task in its
+    `parentTaskId`. `GET /tasks` lists component tasks but not plan executions.
+    """
+    plan_id = plan_task.get("id")
+    ids: list[str] = []
+    for sub in plan_task.get("subTasks") or []:
+        sid = sub.get("id") if isinstance(sub, dict) else sub
+        if isinstance(sid, str) and sid != plan_id and sid not in ids:
+            ids.append(sid)
+    for t in tasks:
+        if t.get("parentTaskId") == plan_id and isinstance(t.get("id"), str) and t["id"] not in ids:
+            ids.append(t["id"])
+    return ids
+
+
 def _task_id_from(resp: Any) -> str | None:
     if not isinstance(resp, dict):
         return None
@@ -331,38 +356,106 @@ def build_server(
     async def fleet_wait(task_id: str, progress: Progress = Progress()) -> dict[str, Any]:  # noqa: B008
         """Poll a Fleet task until it reaches a terminal status; return the final status.
 
+        For a plan execution (the task fleet_precheck and fleet_apply return), also waits for
+        the component task it starts and returns the worse of the two: Fleet marks the plan
+        execution SUCCEEDED even when the component task fails.
         Tolerates transient 5xx and connection errors while Fleet's own pods restart.
         """
         c = fleet()
+
+        class GaveUp(Exception):
+            pass
+
         failures = 0
-        while True:
-            try:
-                t = await c.task(task_id)
-                failures = 0
-            except (FleetError, httpx.TransportError) as e:
-                if isinstance(e, FleetError) and "HTTP 4" in str(e) and "HTTP 401" not in str(e):
-                    return {"task_id": task_id, "status": "UNKNOWN", "error": str(e)}
-                failures += 1
-                await progress.set_message(
-                    f"Fleet API unavailable ({failures}/{max_poll_failures})"
-                )
-                if failures >= max_poll_failures:
-                    return {
-                        "task_id": task_id,
-                        "status": "UNKNOWN",
-                        "error": f"gave up after {failures} consecutive errors: {e}",
-                    }
+
+        async def call(fn: Any, *args: Any) -> Any:
+            nonlocal failures
+            while True:
+                try:
+                    result = await fn(*args)
+                    failures = 0
+                    return result
+                except (FleetError, httpx.TransportError) as e:
+                    if (
+                        isinstance(e, FleetError)
+                        and "HTTP 4" in str(e)
+                        and "HTTP 401" not in str(e)
+                    ):
+                        raise GaveUp(str(e)) from e
+                    failures += 1
+                    await progress.set_message(
+                        f"Fleet API unavailable ({failures}/{max_poll_failures})"
+                    )
+                    if failures >= max_poll_failures:
+                        raise GaveUp(f"gave up after {failures} consecutive errors: {e}") from e
+                    await asyncio.sleep(poll_interval)
+
+        async def until_terminal(tid: str) -> dict[str, Any]:
+            while True:
+                t = await call(c.task, tid)
+                status = t.get("status")
+                if guards.is_terminal(status):
+                    await progress.set_message(f"{t.get('name')}: {status}")
+                    return t
+                await progress.set_message(f"{t.get('name')}: {status} - {_current_stage(t)}")
                 await asyncio.sleep(poll_interval)
-                continue
-            status = t.get("status")
-            if guards.is_terminal(status):
-                await progress.set_message(f"{t.get('name')}: {status}")
-                out = {**_brief_task(t), "summary": f"{t.get('name')} finished {status}."}
-                if status != "SUCCEEDED":
-                    out["recent_messages"] = _stage_messages(t)
-                return out
-            await progress.set_message(f"{t.get('name')}: {status} - {_current_stage(t)}")
-            await asyncio.sleep(poll_interval)
+
+        try:
+            t = await until_terminal(task_id)
+        except GaveUp as e:
+            return {"task_id": task_id, "status": "UNKNOWN", "error": str(e)}
+        status = t.get("status")
+        out = {**_brief_task(t), "summary": f"{t.get('name')} finished {status}."}
+        if status != "SUCCEEDED":
+            out["recent_messages"] = _stage_messages(t)
+            return out
+        if not _is_plan_execution(t):
+            return out
+
+        # The plan execution only starts the component task; that task holds the real result.
+        try:
+            child_ids = _component_task_ids(t, [])
+            for attempt in range(3):
+                if child_ids:
+                    break
+                if attempt:
+                    await asyncio.sleep(poll_interval)
+                # subTasks can lag the plan task's own status; read both again.
+                latest = await call(c.task, task_id)
+                child_ids = _component_task_ids(latest, await call(c.tasks))
+            if not child_ids:
+                return {
+                    **out,
+                    "status": "UNKNOWN",
+                    "summary": (
+                        f"{t.get('name')} finished SUCCEEDED, but no component task was found "
+                        "for it. Check fleet_tasks and fleet_components before going on."
+                    ),
+                }
+            children = [await until_terminal(cid) for cid in child_ids]
+        except GaveUp as e:
+            return {
+                **out,
+                "status": "UNKNOWN",
+                "summary": f"{t.get('name')} finished SUCCEEDED; its component task is unknown.",
+                "error": str(e),
+            }
+        out["component_tasks"] = [_brief_task(ch) for ch in children]
+        bad = next((ch for ch in children if ch.get("status") != "SUCCEEDED"), None)
+        if bad is None:
+            names = ", ".join(str(ch.get("name")) for ch in children)
+            out["summary"] = f"{t.get('name')} finished SUCCEEDED; {names} finished SUCCEEDED."
+            return out
+        return {
+            **out,
+            "status": bad.get("status"),
+            "summary": (
+                f"{t.get('name')} finished SUCCEEDED, but component task {bad.get('name')} "
+                f"({bad.get('id')}) finished {bad.get('status')}."
+            ),
+            "failed_task": _brief_task(bad),
+            "recent_messages": _stage_messages(bad),
+        }
 
     register_sddc(mcp, sddc, sddc_poll_interval, sddc_max_poll_failures)
 
