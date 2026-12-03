@@ -31,7 +31,7 @@ Other agents need a working approval prompt.
 
 ## Without MCP tasks: waits hold the session
 
-`fleet_wait`, `sddc_wait` and `avi_wait` follow an upgrade to its end, which can take hours.
+`fleet_wait`, `sddc_wait`, `sddc_wait_download`, `sddc_wait_precheck` and `avi_wait` follow an upgrade to its end, which can take hours.
 
 - With MCP tasks they run in the background. The session stays free, and Claude Code shows the
   current stage in `/tasks`.

@@ -15,7 +15,7 @@ The refusals of each tool are in [tools](../reference/tools.md).
 
 ## Waiting
 
-`fleet_wait`, `sddc_wait` and `avi_wait` run as MCP tasks when the agent supports them, so the
+`fleet_wait`, `sddc_wait`, `sddc_wait_download`, `sddc_wait_precheck` and `avi_wait` run as MCP tasks when the agent supports them, so the
 session stays free while an upgrade runs. Claude Code shows each one in `/tasks` with the
 current stage:
 

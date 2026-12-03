@@ -292,24 +292,35 @@ OFFERED = checks(("VCENTER", "vc-0"), ("NSX_T_MANAGER", "nsx-0"), ("CLUSTER", "c
 
 
 @pytest.mark.parametrize(
-    "args,rtype,rid",
+    "case,args,rtype,rid",
     [
-        ({"component": "NSX"}, "NSX_T_MANAGER", "nsx-0"),
-        ({"component": "VCENTER"}, "VCENTER", "vc-0"),
-        ({"component": "ESX", "cluster_id": "cl-1"}, "CLUSTER", "cl-1"),
+        (NSX, {"component": "NSX"}, "NSX_T_MANAGER", "nsx-0"),
+        (RDU, {"component": "VCENTER"}, "VCENTER", "vc-0"),
+        (ESX, {"component": "ESX", "cluster_id": "cl-1"}, "CLUSTER", "cl-1"),
     ],
 )
-async def test_precheck_finds_the_resource_by_its_id(mock, make_client, args, rtype, rid):
-    routes = prepare(mock, ESX, query={"queryId": "q", "resources": OFFERED})
+@pytest.mark.parametrize("ids", [True, False])
+async def test_precheck_finds_the_resource_by_its_id(mock, make_client, case, args, rtype, rid, ids):
+    offered = OFFERED if ids else [{k: v for k, v in r.items() if k != "checkSets"} for r in OFFERED]
+    routes = prepare(mock, case, query={"queryId": "q", "resources": offered})
     text = await call(make_client, "sddc_precheck", {"domain_id": DOMAIN, **args})
-    assert "task-p" in text
+    assert "task-p" in text, text
     queries = [json.loads(x.request.content)["domains"][0]
                for x in mock.calls if x.request.url.path.endswith("check-sets/queries")]
+    # The target is the component's build from its bundle, not the VCF release.
     assert queries[-1]["resources"] == [
-        {"resourceType": rtype, "resourceId": rid, "resourceTargetVersion": "9.1.2.0"}
+        {"resourceType": rtype, "resourceId": rid, "resourceTargetVersion": VERSION}
     ]
-    ran = json.loads(routes["precheck"].calls[0].request.content)["resources"]
-    assert [(r["resourceType"], r["resourceId"]) for r in ran] == [(rtype, rid)]
+    run = json.loads(routes["precheck"].calls[0].request.content)
+    assert [(r["resourceType"], r["resourceId"]) for r in run["resources"]] == [(rtype, rid)]
+    assert run["resources"][0]["checkSets"] == ([{"checkSetId": f"cs-{rid}"}] if ids else [{}])
+    assert run["metadata"] == {"targetVersion": VERSION}
+
+
+async def test_precheck_refuses_a_component_that_is_not_next(mock, make_client):
+    routes = prepare(mock, ESX, query={"queryId": "q", "resources": OFFERED})
+    text = await call(make_client, "sddc_precheck", {"domain_id": DOMAIN, "component": "VCENTER"})
+    assert text.startswith("Refused") and "no VCENTER bundle" in text and sent(routes) == {}
 
 
 @pytest.mark.parametrize(
@@ -321,6 +332,7 @@ async def test_precheck_finds_the_resource_by_its_id(mock, make_client, args, rt
     ],
 )
 async def test_precheck_refusals(mock, make_client, args, why):
-    routes = prepare(mock, ESX, query={"queryId": "q", "resources": OFFERED[:1]})
+    case = NSX if args["component"] == "NSX" else ESX
+    routes = prepare(mock, case, query={"queryId": "q", "resources": OFFERED[:1]})
     text = await call(make_client, "sddc_precheck", {"domain_id": DOMAIN, **args})
     assert text.startswith("Refused") and why in text and sent(routes) == {}

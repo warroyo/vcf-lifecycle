@@ -97,3 +97,44 @@ async def test_wait_outlasts_errors_but_not_rejected_logins(mock, sddc):
         async with Client(mcp) as c:
             out = (await c.call_tool("sddc_wait", {"task_id": "t1"})).structured_content
         assert out["status"] == "UNKNOWN" and f"after {polls} consecutive" in out["error"]
+
+
+def bundle(status):
+    return httpx.Response(200, json={"id": "b1", "downloadStatus": status})
+
+
+async def wait_download(make_client):
+    async with make_client(mode="legacy") as c:
+        args = {"bundle_id": "b1"}
+        return (await c.call_tool("sddc_wait_download", args)).structured_content
+
+
+async def test_wait_download_follows_bundle_status(mock, make_client):
+    route = mock.get(f"{SDDC}/bundles/b1").mock(
+        side_effect=[
+            bundle("PENDING"),
+            bundle("SCHEDULED"),
+            httpx.Response(503),
+            bundle("IN_PROGRESS"),
+            bundle("Successful"),
+        ]
+    )
+    out = await wait_download(make_client)
+    assert out["status"] == "SUCCESSFUL" and out["bundle_id"] == "b1"
+    assert route.call_count == 5
+
+
+async def test_wait_download_reports_failure(mock, make_client):
+    mock.get(f"{SDDC}/bundles/b1").mock(side_effect=[bundle("IN_PROGRESS"), bundle("FAILED")])
+    assert (await wait_download(make_client))["status"] == "FAILED"
+
+
+async def test_wait_download_stops_when_never_started(mock, make_client):
+    mock.get(f"{SDDC}/bundles/b1").mock(return_value=bundle("PENDING"))
+    out = await wait_download(make_client)
+    assert out["status"] == "PENDING" and "did not start" in out["summary"]
+
+
+async def test_wait_download_unknown_bundle(mock, make_client):
+    mock.get(f"{SDDC}/bundles/b1").mock(return_value=httpx.Response(404))
+    assert (await wait_download(make_client))["status"] == "UNKNOWN"

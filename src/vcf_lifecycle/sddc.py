@@ -4,7 +4,7 @@ and a wait task. The NSX, vCenter and ESX upgrades are in sddc_components."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -94,6 +94,56 @@ def _findings(node: Any, out: list[dict[str, Any]]) -> None:
             _findings(node.get(key), out)
 
 
+# Bundle type that carries each precheck component's target build.
+_PRECHECK_BUNDLE = {
+    guards.SDDC_MANAGER: guards.SDDC_MANAGER,
+    "NSX": guards.NSX_BUNDLE,
+    "VCENTER": guards.VCENTER_BUNDLE,
+    "ESX": guards.ESX_BUNDLE,
+}
+
+
+def _precheck_result(run_id: str, data: dict[str, Any], severity: str | None) -> dict[str, Any]:
+    """Findings of a check-set run. The run's status says nothing about the findings:
+    COMPLETED_WITH_SUCCESS has been seen with an ERROR in validationResult."""
+    found: list[dict[str, Any]] = []
+    _findings(data.get("validationResult"), found)
+    _findings(data.get("inputValidationErrors"), found)
+    _findings(data.get("presentedArtifactsMap"), found)
+    counts: dict[str, int] = {}
+    for f in found:
+        counts[f["severity"]] = counts.get(f["severity"], 0) + 1
+    summary = (data.get("presentedArtifactsMap") or {}).get("validation-domain-summary") or []
+    reported = sum(
+        int(d.get("errorValidationsCount") or 0) + int(d.get("internalErrorValidationsCount") or 0)
+        for d in summary
+        if isinstance(d, dict)
+    )
+    failed = guards.sddc_status(data.get("status")) == "COMPLETED_WITH_FAILURE"
+    if (failed or reported) and counts.get("ERROR", 0) < max(reported, 1 if failed else 0):
+        # Never report a failed run as clean because its findings sit somewhere unparsed.
+        found.insert(
+            0,
+            {
+                "severity": "ERROR",
+                "message": f"SDDC Manager reports {reported or 'a'} failed validation(s) that "
+                "were not all parsed. Open this precheck run in the VCF Operations UI.",
+                "remediation": "",
+            },
+        )
+        counts["ERROR"] = counts.get("ERROR", 0) + 1
+    wanted = {severity.upper()} if severity else {"ERROR", "WARNING"}
+    return {
+        "run_id": run_id,
+        "status": data.get("status"),
+        "completed": data.get("completionTimestamp"),
+        "counts": counts,
+        "errors": counts.get("ERROR", 0),
+        "warnings": counts.get("WARNING", 0),
+        "items": [f for f in found if f["severity"] in wanted][:20],
+    }
+
+
 async def _lookup(c: SddcClient, domain_id: str) -> tuple[dict[str, Any] | None, str | None]:
     domain = guards.sddc_find_domain(await c.domains(), domain_id)
     if domain is None:
@@ -142,6 +192,7 @@ def register_sddc(
     poll_interval: float = 30.0,
     max_poll_failures: int = 240,
     max_rejected: int = 60,
+    max_pending_polls: int = 10,
 ) -> None:
     # ---- read tools -------------------------------------------------------------------
 
@@ -260,44 +311,12 @@ def register_sddc(
         """Result of a precheck run (the run id sddc_precheck returned): status, counts per
         severity, and the first 20 ERROR and WARNING items with remediation.
 
-        A SUCCESSFUL precheck task does not mean the checks passed; read this. Any ERROR
-        means stop. severity (ERROR, WARNING, INFO) narrows the items listed.
+        The run's status does not mean the checks passed; read the errors. Any ERROR means
+        stop. severity (ERROR, WARNING, INFO) narrows the items listed.
         """
-        params: dict[str, Any] = {"includeSummary": "true"}
-        if severity:
-            params["severity"] = severity.upper()
-        data = await get_client().get(f"/system/check-sets/{run_id}", **params)
-        found: list[dict[str, Any]] = []
-        _findings(data.get("validationResult"), found)
-        _findings(data.get("inputValidationErrors"), found)
-        _findings(data.get("presentedArtifactsMap"), found)
-        counts: dict[str, int] = {}
-        for f in found:
-            counts[f["severity"]] = counts.get(f["severity"], 0) + 1
-        wanted = {severity.upper()} if severity else {"ERROR", "WARNING"}
-        if guards.sddc_status(data.get("status")) == "COMPLETED_WITH_FAILURE" and not counts.get(
-            "ERROR"
-        ):
-            # Never report a failed run as clean because its findings sit somewhere unparsed.
-            found.insert(
-                0,
-                {
-                    "severity": "ERROR",
-                    "message": "SDDC Manager reports the precheck failed, but no findings were "
-                    "parsed. Open this precheck run in the SDDC Manager UI.",
-                    "remediation": "",
-                },
-            )
-            counts["ERROR"] = 1
-        return {
-            "run_id": run_id,
-            "status": data.get("status"),
-            "completed": data.get("completionTimestamp"),
-            "counts": counts,
-            "errors": counts.get("ERROR", 0),
-            "warnings": counts.get("WARNING", 0),
-            "items": [f for f in found if f["severity"] in wanted][:20],
-        }
+        # includeSummary=true drops validationResult, where the failed checks are.
+        data = await get_client().get(f"/system/check-sets/{run_id}")
+        return _precheck_result(run_id, data, severity)
 
     @mcp.tool
     async def sddc_versions(target_version: str) -> dict[str, Any]:
@@ -443,12 +462,43 @@ def register_sddc(
             )
         except SddcError as e:
             return f"SDDC Manager error: {e}"
-        return _started(f"download of {ctype} bundle {bundle_id}", resp)
+        task_id = resp.get("id") if isinstance(resp, dict) else None
+        # SDDC Manager answers GET /v1/tasks/{id} with 404 for this task, so the download is
+        # followed through the bundle's downloadStatus instead.
+        return (
+            f"Download of {ctype} bundle {bundle_id} started"
+            + (f" (SDDC task id {task_id})" if isinstance(task_id, str) else "")
+            + f". Use sddc_wait_download with bundle id {bundle_id} to follow it; "
+            "sddc_wait cannot follow a download."
+        )
 
     async def _check_set_resources(
         c: SddcClient, domain_id: str, target: str, component: str, cluster_id: str | None
-    ) -> tuple[str | None, list[dict[str, Any]], str | None]:
-        """(query id, resources with check sets, refusal) for one component."""
+    ) -> tuple[str | None, list[dict[str, Any]], str, str | None]:
+        """(query id, resources to check, target build, refusal) for one component.
+
+        Done the way the VCF Operations UI does it on 9.1: the target is the component's
+        build from its next bundle (9.1.2.0.25936686, not 9.1.2.0), and the query returns the
+        resources without check-set ids; the run then selects all checks with [{}]."""
+        bundle_type = _PRECHECK_BUNDLE[component]
+        bundles = {b.get("id"): b for b in await c.bundles()}
+        ups = [
+            u
+            for u in await c.upgradables(domain_id, target)
+            if guards.sddc_bundle_type(bundles.get(u.get("bundleId")) or {}) == bundle_type
+            or u.get("bundleType") == bundle_type
+        ]
+        if cluster_id and component == "ESX":
+            mine = [u for u in ups if (u.get("resource") or {}).get("resourceId") == cluster_id]
+            ups = mine or [u for u in ups if (u.get("resource") or {}).get("type") != "CLUSTER"]
+        bundle = bundles.get(ups[0].get("bundleId")) if ups else None
+        if bundle is None:
+            return None, [], "", (
+                f"Refused: SDDC Manager offers no {bundle_type} bundle for domain {domain_id} "
+                f"at {target}, so there is no {component} upgrade to precheck yet. Prechecks run "
+                "for the component SDDC Manager offers next (sddc_upgradables)."
+            )
+        build = guards.sddc_bundle_to_version(bundle)
 
         async def query(resources: list[dict[str, Any]] | None) -> dict[str, Any]:
             domain: dict[str, Any] = {"domainId": domain_id}
@@ -459,19 +509,19 @@ def register_sddc(
             )
 
         if component == guards.SDDC_MANAGER:
-            wanted = [{"resourceType": guards.SDDC_MANAGER, "resourceTargetVersion": target}]
+            wanted = [{"resourceType": guards.SDDC_MANAGER, "resourceTargetVersion": build}]
             keys = None
         else:
             # The resource type names differ between components and releases, so ask which
             # resources there are and pick them by the ids in the inventory.
             ids, refusal = await _component_ids(c, domain_id, component, cluster_id)
             if refusal:
-                return None, [], refusal
+                return None, [], build, refusal
             offered = (await query(None)).get("resources") or []
             mine = [r for r in offered if r.get("resourceId") in ids]
             if not mine:
                 types = ", ".join(sorted({str(r.get("resourceType")) for r in offered})) or "none"
-                return None, [], (
+                return None, [], build, (
                     f"Refused: SDDC Manager offers no upgrade checks for {component} "
                     f"({', '.join(sorted(ids))}). Resource types offered: {types}."
                 )
@@ -479,7 +529,7 @@ def register_sddc(
                 {
                     "resourceType": r.get("resourceType"),
                     "resourceId": r.get("resourceId"),
-                    "resourceTargetVersion": target,
+                    "resourceTargetVersion": build,
                 }
                 for r in mine
             ]
@@ -488,8 +538,7 @@ def register_sddc(
         found = [
             r
             for r in result.get("resources") or []
-            if r.get("checkSets")
-            and (
+            if (
                 r.get("resourceType") == guards.SDDC_MANAGER
                 if keys is None
                 else (r.get("resourceType"), r.get("resourceId")) in keys
@@ -497,10 +546,10 @@ def register_sddc(
         ]
         covered = {(r.get("resourceType"), r.get("resourceId")) for r in found}
         if not found or (keys and keys - covered):
-            return None, [], (
-                f"Refused: SDDC Manager offers no upgrade check sets for {component} at {target}."
+            return None, [], build, (
+                f"Refused: SDDC Manager returned no {component} resource to check at {build}."
             )
-        return result.get("queryId"), found[:1] if keys is None else found, None
+        return result.get("queryId"), found[:1] if keys is None else found, build, None
 
     @mcp.tool
     async def sddc_precheck(
@@ -510,7 +559,8 @@ def register_sddc(
         cluster_id: str | None = None,
     ) -> str | InputRequiredResult:
         """Run the upgrade precheck of one component for the planned target after the user
-        approves. ESX needs the cluster_id to check. Returns the SDDC task id.
+        approves. ESX needs the cluster_id to check. Returns the run id for
+        sddc_wait_precheck.
         """
         c = get_client()
         try:
@@ -524,7 +574,7 @@ def register_sddc(
                     f"Refused: domain {domain.get('name')} has no planned target release. "
                     "Run sddc_plan first."
                 )
-            query_id, resources, refusal = await _check_set_resources(
+            query_id, resources, build, refusal = await _check_set_resources(
                 c, domain_id, target, component, cluster_id
             )
             if refusal:
@@ -539,7 +589,7 @@ def register_sddc(
                 "precheck",
                 f"Approve the upgrade precheck of {component} in domain {domain.get('name')} "
                 f"(id {domain_id})?\nResources and current versions:\n{listed}\n"
-                f"Target version: {target}\nCheck-set query: {query_id}",
+                f"Target version: {build} (VCF {target})\nCheck-set query: {query_id}",
             )
             if stop is not None:
                 return stop
@@ -553,26 +603,29 @@ def register_sddc(
                             "resourceId": res.get("resourceId"),
                             "resourceType": res.get("resourceType"),
                             "domain": res.get("domain"),
+                            # [{}] selects every check, as the VCF Operations UI sends it.
                             "checkSets": [
-                                {"checkSetId": cs.get("checkSetId")} for cs in res["checkSets"]
-                            ],
+                                {"checkSetId": cs.get("checkSetId")}
+                                for cs in res.get("checkSets") or []
+                            ]
+                            or [{}],
                         }
                         for res in resources
                     ],
-                    "metadata": {"targetVersion": target},
+                    "metadata": {"targetVersion": build},
                 },
             )
         except SddcError as e:
             return f"SDDC Manager error: {e}"
-        out = _started(f"precheck of {component} in domain {domain.get('name')}", resp)
         run_id = resp.get("id") if isinstance(resp, dict) else None
-        if run_id:
-            out += (
-                f" The run id is the same value ({run_id}): pass it to sddc_wait as the task id, "
-                "then to sddc_precheck_result as the run id. A SUCCESSFUL task does not mean "
-                "the checks passed."
-            )
-        return out
+        if not isinstance(run_id, str):
+            return f"Precheck submitted, but no run id was found in the response: {resp}"
+        # The run id is not an SDDC task: GET /v1/tasks/{id} answers 404.
+        return (
+            f"Precheck of {component} in domain {domain.get('name')} started. Run id: {run_id}. "
+            "Use sddc_wait_precheck with this run id; it returns the findings. The run's status "
+            "does not mean the checks passed: read the errors."
+        )
 
     @mcp.tool
     async def sddc_upgrade(
@@ -637,23 +690,24 @@ def register_sddc(
 
     # ---- long-running task ------------------------------------------------------------
 
-    @mcp.tool(task=TaskConfig(mode="optional", poll_interval=timedelta(seconds=30)))
-    async def sddc_wait(task_id: str, progress: Progress = Progress()) -> dict[str, Any]:  # noqa: B008
-        """Poll an SDDC Manager task until it reaches a terminal status; return the final status.
-
-        An upgrade can restart SDDC Manager, or the vCenter it logs in through. Connection
-        errors and 5xx are tolerated for about 2 hours, rejected logins for about 30 minutes.
-        """
-        c = get_client()
+    async def _poll(
+        key: dict[str, Any],
+        fetch: Callable[[], Awaitable[dict[str, Any]]],
+        step: Callable[[dict[str, Any]], dict[str, Any] | str],
+        progress: Progress,
+    ) -> dict[str, Any]:
+        """Call fetch every poll_interval until step returns a result (a dict) instead of a
+        progress message. An upgrade can restart SDDC Manager, or the vCenter it logs in
+        through, so connection errors, 5xx and rejected logins are tolerated for a while."""
         failures = rejected = 0
         while True:
             try:
-                t = await c.task(task_id)
+                data = await fetch()
                 failures = rejected = 0
             except (SddcError, httpx.TransportError) as e:
                 status = e.status if isinstance(e, SddcError) else None
                 if status is not None and status < 500 and status != 401:
-                    return {"task_id": task_id, "status": "UNKNOWN", "error": str(e)}
+                    return {**key, "status": "UNKNOWN", "error": str(e)}
                 failures += 1
                 rejected += status == 401
                 await progress.set_message(
@@ -661,18 +715,88 @@ def register_sddc(
                 )
                 if failures >= max_poll_failures or rejected >= max_rejected:
                     return {
-                        "task_id": task_id,
+                        **key,
                         "status": "UNKNOWN",
                         "error": f"gave up after {failures} consecutive errors: {e}",
                     }
                 await asyncio.sleep(poll_interval)
                 continue
-            status = t.get("status")
-            if guards.sddc_is_terminal(status):
-                await progress.set_message(f"{t.get('name')}: {status}")
-                out = {**_brief_task(t), "summary": f"{t.get('name')} finished {status}."}
-                if guards.sddc_status(status) != "SUCCESSFUL":
-                    out.update(_recent(t))
+            out = step(data)
+            if isinstance(out, dict):
                 return out
-            await progress.set_message(f"{t.get('name')}: {status} - {_current_step(t)}")
+            await progress.set_message(out)
             await asyncio.sleep(poll_interval)
+
+    @mcp.tool(task=TaskConfig(mode="optional", poll_interval=timedelta(seconds=30)))
+    async def sddc_wait(task_id: str, progress: Progress = Progress()) -> dict[str, Any]:  # noqa: B008
+        """Poll an SDDC Manager task until it reaches a terminal status; return the final status.
+
+        Not for bundle downloads: use sddc_wait_download. An upgrade can restart SDDC Manager,
+        or the vCenter it logs in through. Connection errors and 5xx are tolerated for about
+        2 hours, rejected logins for about 30 minutes.
+        """
+        c = get_client()
+
+        def step(t: dict[str, Any]) -> dict[str, Any] | str:
+            status = t.get("status")
+            if not guards.sddc_is_terminal(status):
+                return f"{t.get('name')}: {status} - {_current_step(t)}"
+            out = {**_brief_task(t), "summary": f"{t.get('name')} finished {status}."}
+            if guards.sddc_status(status) != "SUCCESSFUL":
+                out.update(_recent(t))
+            return out
+
+        return await _poll({"task_id": task_id}, lambda: c.task(task_id), step, progress)
+
+    @mcp.tool(task=TaskConfig(mode="optional", poll_interval=timedelta(seconds=30)))
+    async def sddc_wait_download(
+        bundle_id: str,
+        progress: Progress = Progress(),  # noqa: B008
+    ) -> dict[str, Any]:
+        """Poll a bundle's download status until the download ends; return the final status.
+
+        Use after sddc_download, with the bundle id. Errors are tolerated as in sddc_wait.
+        """
+        c = get_client()
+        pending = 0
+
+        def step(b: dict[str, Any]) -> dict[str, Any] | str:
+            nonlocal pending
+            status = guards.sddc_status(b.get("downloadStatus"))
+            out = {"bundle_id": bundle_id, "status": status}
+            if status == "PENDING":
+                # Right after sddc_download the bundle can still read PENDING for a moment;
+                # if it stays there the download never started.
+                pending += 1
+                if pending > max_pending_polls:
+                    return {**out, "summary": "The download did not start: still PENDING."}
+            elif guards.sddc_is_terminal(status):
+                return {**out, "summary": f"Download of bundle {bundle_id} finished {status}."}
+            return f"bundle {bundle_id}: {status or 'no status'}"
+
+        return await _poll({"bundle_id": bundle_id}, lambda: c.bundle(bundle_id), step, progress)
+
+    @mcp.tool(task=TaskConfig(mode="optional", poll_interval=timedelta(seconds=30)))
+    async def sddc_wait_precheck(
+        run_id: str,
+        progress: Progress = Progress(),  # noqa: B008
+    ) -> dict[str, Any]:
+        """Poll a precheck run until it ends; return its findings as sddc_precheck_result does.
+
+        Use after sddc_precheck, with its run id (not sddc_wait: the run is not an SDDC task).
+        Any ERROR means stop. Errors are tolerated as in sddc_wait.
+        """
+        c = get_client()
+
+        def step(data: dict[str, Any]) -> dict[str, Any] | str:
+            status = guards.sddc_status(data.get("status"))
+            if status in ("IN_PROGRESS", "PENDING", ""):
+                pct = (data.get("discoveryProgress") or {}).get("percentageComplete")
+                return f"precheck {run_id}: {status or 'no status'}" + (
+                    f" ({pct}%)" if pct is not None else ""
+                )
+            return _precheck_result(run_id, data, None)
+
+        return await _poll(
+            {"run_id": run_id}, lambda: c.get(f"/system/check-sets/{run_id}"), step, progress
+        )
