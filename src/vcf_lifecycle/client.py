@@ -6,7 +6,7 @@ from typing import Any, BinaryIO
 
 import httpx
 
-from .config import AviSettings, SddcSettings, Settings
+from .config import AviSettings, BackupSettings, SddcSettings, Settings
 
 API = "/fleet-lcm/v1"
 SDDC_API = "/v1"
@@ -331,3 +331,121 @@ class AviClient:
 
     async def images(self) -> list[dict[str, Any]]:
         return await self._all("/api/image")
+
+
+class BackupError(Exception):
+    """Raised for vCenter and NSX API failures. `status` is the HTTP status, if there was one."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+def _vapi_messages(resp: httpx.Response) -> str:
+    """The default messages of a vAPI error body. The request is never echoed."""
+    try:
+        data = resp.json()
+    except ValueError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    msgs = [str(m.get("default_message") or "") for m in data.get("messages") or []]
+    return "; ".join(m for m in msgs if m)[:300]
+
+
+class VcenterClient:
+    """vCenter API client: session from POST /api/session, one re-login on 401."""
+
+    def __init__(self, fqdn: str, settings: BackupSettings, timeout: float = 60.0):
+        self.fqdn = fqdn
+        self.settings = settings
+        self._session: str | None = None
+        self._http = httpx.AsyncClient(
+            base_url=f"https://{fqdn}", verify=settings.verify, timeout=timeout
+        )
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def _login(self) -> str:
+        if not self.settings.vcenter_username or not self.settings.vcenter_password:
+            raise BackupError(
+                "no vCenter login: set VCF_VCENTER_USERNAME and VCF_VCENTER_PASSWORD "
+                "(or the SDDC Manager ones)"
+            )
+        resp = await self._http.post(
+            "/api/session",
+            auth=(self.settings.vcenter_username, self.settings.vcenter_password),
+        )
+        if resp.status_code not in (200, 201):
+            raise BackupError(
+                f"vCenter {self.fqdn} login failed: HTTP {resp.status_code}", resp.status_code
+            )
+        session = resp.json()
+        if not isinstance(session, str) or not session:
+            raise BackupError(f"vCenter {self.fqdn} login returned no session id")
+        self._session = session
+        return session
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        session = self._session or await self._login()
+        for attempt in (1, 2):
+            resp = await self._http.request(
+                method, path, headers={"vmware-api-session-id": session}, **kwargs
+            )
+            if resp.status_code == 401 and attempt == 1:
+                session = await self._login()
+                continue
+            break
+        if resp.status_code >= 400:
+            detail = _vapi_messages(resp)
+            raise BackupError(
+                f"{method} {path} on {self.fqdn} failed: HTTP {resp.status_code}"
+                + (f" {detail}" if detail else ""),
+                resp.status_code,
+            )
+        return resp
+
+    async def get(self, path: str, **params: Any) -> Any:
+        resp = await self._request("GET", path, params=params or None)
+        return resp.json() if resp.content else None
+
+    async def post(self, path: str, body: dict[str, Any]) -> Any:
+        resp = await self._request("POST", path, json=body)
+        return resp.json() if resp.content else None
+
+
+class NsxClient:
+    """NSX Manager API client: basic auth on every call."""
+
+    def __init__(self, fqdn: str, settings: BackupSettings, timeout: float = 60.0):
+        self.fqdn = fqdn
+        self.settings = settings
+        self._http = httpx.AsyncClient(
+            base_url=f"https://{fqdn}",
+            verify=settings.verify,
+            timeout=timeout,
+            auth=(settings.nsx_username, settings.nsx_password),
+        )
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        if not self.settings.nsx_password:
+            raise BackupError("no NSX login: set VCF_NSX_PASSWORD (and VCF_NSX_USERNAME)")
+        resp = await self._http.request(method, path, **kwargs)
+        if resp.status_code >= 400:
+            raise BackupError(
+                f"{method} {path} on {self.fqdn} failed: HTTP {resp.status_code}",
+                resp.status_code,
+            )
+        return resp
+
+    async def get(self, path: str, **params: Any) -> Any:
+        resp = await self._request("GET", path, params=params or None)
+        return resp.json() if resp.content else {}
+
+    async def post(self, path: str, body: dict[str, Any] | None = None, **params: Any) -> Any:
+        resp = await self._request("POST", path, json=body or {}, params=params or None)
+        return resp.json() if resp.content else {}

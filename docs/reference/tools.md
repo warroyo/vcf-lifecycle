@@ -7,8 +7,8 @@
 | Fleet Lifecycle (`VCF_FLEET_LCM`), always first | Fleet Lifecycle | `fleet_precheck`, `fleet_apply`, `fleet_wait` |
 | Other VCF management components: the VCF Management Services runtime (`VSP`), VCF Operations, VCF Automation and the others in the Fleet plan, one at a time | Fleet Lifecycle | `vsp_health`, `fleet_precheck`, `fleet_apply`, `fleet_wait` |
 | SDDC Manager | SDDC Manager | `sddc_precheck`, `sddc_upgrade`, `sddc_wait` |
-| NSX Managers | SDDC Manager | `sddc_precheck`, `sddc_upgrade_nsx` stage `manager`, `sddc_wait` |
-| vCenter | SDDC Manager | `sddc_precheck`, `sddc_upgrade_vcenter`, `sddc_wait` |
+| NSX Managers | SDDC Manager | `nsx_backup`, `nsx_backup_wait`, `sddc_precheck`, `sddc_upgrade_nsx` stage `manager`, `sddc_wait` |
+| vCenter | SDDC Manager | `vcenter_backup`, `vcenter_backup_wait`, `sddc_precheck`, `sddc_upgrade_vcenter`, `sddc_wait` |
 | ESX, one image-based cluster at a time | SDDC Manager | `sddc_precheck`, `sddc_upgrade_esx`, `sddc_wait` |
 | NSX Edges and finalize | SDDC Manager | `sddc_upgrade_nsx` stage `dataplane`, `sddc_wait` |
 | Avi Load Balancer | Avi controller | `avi_backup`, `avi_precheck`, `avi_upgrade`, `avi_wait` |
@@ -46,6 +46,12 @@ custom patches (custom BOM) and clusters without an image.
 
 For SDDC Manager bundles `from_version` is the live version from `/sddc-managers`; the
 bundle's own `fromVersion` is a placeholder.
+
+## Read (backups)
+
+| Tool | Returns |
+| - | - |
+| `backup_status(domain_id)` | SDDC Manager's backup location (`GET /v1/system/backup-configuration`, no password); the domain's vCenter with its schedule count, running backup jobs and newest successful job (end time, age in hours, location, size) from `GET /api/appliance/recovery/backup/job/details`; the domain's NSX with its backup target, current operation and newest successful cluster backup with its age, from `/api/v1/cluster/backups/{config,status,history}`. Failed reads are listed in `errors` |
 
 ## Read (Avi)
 
@@ -103,6 +109,45 @@ Any failed read refuses.
 `avi_wait(operation, image_name, since, scope, se_group_uuids)` returns SUCCEEDED, WARNING, FAILED or UNKNOWN. It
 ignores results older than `since`, tolerates 120 consecutive errors (about an hour), and
 stops after three rejected logins so it cannot lock the account.
+
+## Write (vCenter and NSX backups, ask for approval first)
+
+The vCenter and NSX of a domain are looked up in SDDC Manager (`/v1/vcenters`,
+`/v1/nsxt-clusters`). Their logins are in [configuration](configuration.md). The approval names
+the domain, the host, its version and the full target. When the target server is the SDDC Manager
+appliance itself, it adds a warning: the NSX precheck reports this as an ERROR ("Storing NSX-T
+backups on the SDDC Manager appliance creates a single point of failure").
+
+`vcenter_backup(domain_id, location=None, location_user=None, parts=None)` sends
+`POST /api/appliance/recovery/backup/job` with `parts`, `location_type`, `location`,
+`location_user`, `location_password` and `comment`, and returns the job id.
+
+- The target is SDDC Manager's backup location, `<protocol>://<server>:<port><directoryPath>`
+  with its user, unless `location` is a URL such as `sftp://server:22/path` or
+  `nfs://server/export`. Each backup goes in a new folder,
+  `<location>/<vCenter FQDN>/M_<version>_<UTC timestamp>`.
+- The location password is `VCF_BACKUP_LOCATION_PASSWORD`. It is sent to vCenter only, never
+  returned or shown. Without a user, no login is sent.
+- `parts` defaults to the parts vCenter selects by default (`GET .../backup/parts`), for
+  example `common`, `seat` and `supervisors`. Given parts are checked against that list, and the
+  required ones are always added.
+- Refuses when an SDDC Manager task or upgrade is running, a vCenter backup job is running,
+  SDDC Manager has no backup location and none was given, the URL or a part is unknown, or the
+  location needs a password that is not set.
+
+`vcenter_backup_wait(domain_id, job_id)` polls `GET /api/appliance/recovery/backup/job/{id}`
+until the state is SUCCEEDED or FAILED, then adds location, size and duration from
+`job/details`. It tolerates 20 consecutive errors and returns UNKNOWN after that.
+
+`nsx_backup(domain_id)` sends `POST /api/v1/cluster?action=backup_to_remote` to the NSX VIP,
+which backs up to the target configured in NSX (SDDC Manager sets it). It refuses when an SDDC
+Manager task or upgrade is running, NSX has no backup target, or a backup or restore is
+running. It returns the id of the newest backup before it started.
+
+`nsx_backup_wait(domain_id, previous_backup_id)` polls `/api/v1/cluster/backups/status` until
+no operation runs, then reads the history: SUCCEEDED when the newest cluster backup is not
+`previous_backup_id` and it and its node backup succeeded. If no new backup appears after 10
+idle polls it returns UNKNOWN.
 
 ## Write (Fleet, ask for approval first)
 

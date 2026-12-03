@@ -19,15 +19,16 @@ from mcp.types import InputRequiredResult
 from . import guards
 from .approval import approval
 from .avi import register_avi
-from .client import AviClient, FleetClient, FleetError, SddcClient
-from .config import AviSettings, SddcSettings, Settings
+from .backup import register_backup
+from .client import AviClient, FleetClient, FleetError, NsxClient, SddcClient, VcenterClient
+from .config import AviSettings, BackupSettings, SddcSettings, Settings
 from .sddc import register_sddc
 from .sddc_components import register_sddc_components
 
 INSTRUCTIONS = (
     "Drives VMware Cloud Foundation 9.1 upgrades one component at a time: VCF management components "
     "through the Fleet Lifecycle API, SDDC Manager, NSX, vCenter and ESX through the SDDC Manager "
-    "API, and Avi through its controller API. The `vcf-upgrade` skill is the workflow: follow it. "
+    "API, and Avi through its controller API. vCenter and NSX backups go through their own APIs. The `vcf-upgrade` skill is the workflow: follow it. "
     "Write tools ask the user for approval and refuse unsafe requests."
 )
 
@@ -126,6 +127,9 @@ def build_server(
     avi_client: AviClient | None = None,
     avi_poll_interval: float = 30.0,
     avi_max_poll_failures: int = 120,
+    backup_settings: BackupSettings | None = None,
+    backup_poll_interval: float = 30.0,
+    backup_max_poll_failures: int = 20,
 ) -> FastMCP:
     os.environ.setdefault("FASTMCP_DOCKET_EXECUTION_TTL", "PT24H")
 
@@ -155,6 +159,28 @@ def build_server(
         if "c" not in avi_holder:
             avi_holder["c"] = AviClient(AviSettings.from_env())
         return avi_holder["c"]
+
+    backup_holder: dict[str, BackupSettings] = {}
+    if backup_settings is not None:
+        backup_holder["s"] = backup_settings
+
+    def backup_cfg() -> BackupSettings:
+        if "s" not in backup_holder:
+            backup_holder["s"] = BackupSettings.from_env()
+        return backup_holder["s"]
+
+    vcenters: dict[str, VcenterClient] = {}
+    nsxs: dict[str, NsxClient] = {}
+
+    def vcenter(fqdn: str) -> VcenterClient:
+        if fqdn not in vcenters:
+            vcenters[fqdn] = VcenterClient(fqdn, backup_cfg())
+        return vcenters[fqdn]
+
+    def nsx(fqdn: str) -> NsxClient:
+        if fqdn not in nsxs:
+            nsxs[fqdn] = NsxClient(fqdn, backup_cfg())
+        return nsxs[fqdn]
 
     async def current_fleet_tasks() -> list[dict[str, Any]]:
         """Fleet tasks; none when Fleet Lifecycle is not configured at all."""
@@ -462,6 +488,16 @@ def build_server(
     register_sddc_components(mcp, sddc)
 
     register_avi(mcp, avi, sddc, current_fleet_tasks, avi_poll_interval, avi_max_poll_failures)
+
+    register_backup(
+        mcp,
+        sddc,
+        vcenter,
+        nsx,
+        lambda: backup_cfg().location_password,
+        backup_poll_interval,
+        backup_max_poll_failures,
+    )
 
     return mcp
 
