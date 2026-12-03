@@ -1,8 +1,8 @@
 # Architecture
 
-The server talks to three upgrade APIs: Fleet Lifecycle, SDDC Manager and the Avi controller.
-For backups it also talks to the vCenter and NSX Manager of a domain, whose hosts it reads from
-SDDC Manager. With no host set for SDDC Manager or Avi, those tools return a clear error and the
+The server talks to four upgrade APIs: Fleet Lifecycle, SDDC Manager, the Avi controller and
+vCenter (for the Supervisor). For backups it also talks to the vCenter and NSX Manager of a
+domain. It reads the vCenter and NSX hosts from SDDC Manager. With no host set for SDDC Manager or Avi, those tools return a clear error and the
 other tools keep working.
 
 ## Approvals and refusals
@@ -18,7 +18,7 @@ The refusals of each tool are in [tools](../reference/tools.md).
 ## Waiting
 
 `fleet_wait`, `sddc_wait`, `sddc_wait_download`, `sddc_wait_precheck`, `avi_wait`,
-`vcenter_backup_wait` and `nsx_backup_wait` run as MCP tasks when the agent supports them, so the
+`vcenter_backup_wait`, `nsx_backup_wait`, `supervisor_wait_precheck` and `supervisor_wait` run as MCP tasks when the agent supports them, so the
 session stays free while an upgrade runs. Claude Code shows each one in `/tasks` with the
 current stage:
 
@@ -70,6 +70,26 @@ lost with it.
 
 `backup_status` has run against a live 9.1.1 vCenter and NSX. The two backups themselves have
 only run against mocked HTTP.
+
+## vSphere Supervisor
+
+SDDC Manager does not upgrade the Supervisor. The tools use the Supervisor upgrade API of the
+domain's vCenter (vSphere API 9.1): `supervisor_precheck` runs vCenter's upgrade prechecks for
+one target version, and `supervisor_upgrade` starts the upgrade job. vCenter offers only the
+versions in `available_versions`, and its compatibility check against vCenter, ESX and NSX runs
+before each write. INCOMPATIBLE refuses; COMPATIBLE_AND_DEGRADED is shown in the approval.
+
+The upgrade needs a finished precheck for the same version with no errors. vCenter has one
+switch for all precheck warnings, so the tool sends it only when the user accepts every warning
+by its condition type, as for Avi.
+
+The server does not check VKS or VKr compatibility. The skill pauses for the user to check it,
+as it does for Avi, because a Supervisor version can drop support for the VKS version that runs
+on it.
+
+`supervisor_status` and the compatibility check have run against a live 9.1.2 vCenter with a
+9.1.1 Supervisor. The precheck, the upgrade and both waits have only run against mocked HTTP.
+The request bodies and paths come from that vCenter's vAPI metadata.
 
 ## Avi Load Balancer
 

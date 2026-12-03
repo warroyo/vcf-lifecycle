@@ -24,11 +24,12 @@ from .client import AviClient, FleetClient, FleetError, NsxClient, SddcClient, V
 from .config import AviSettings, BackupSettings, SddcSettings, Settings
 from .sddc import register_sddc
 from .sddc_components import register_sddc_components
+from .supervisor import register_supervisor
 
 INSTRUCTIONS = (
     "Drives VMware Cloud Foundation 9.1 upgrades one component at a time: VCF management components "
     "through the Fleet Lifecycle API, SDDC Manager, NSX, vCenter and ESX through the SDDC Manager "
-    "API, and Avi through its controller API. vCenter and NSX backups go through their own APIs. The `vcf-upgrade` skill is the workflow: follow it. "
+    "API, and Avi through its controller API, and the vSphere Supervisor through the vCenter API. vCenter and NSX backups go through their own APIs. The `vcf-upgrade` skill is the workflow: follow it. "
     "Write tools ask the user for approval and refuse unsafe requests."
 )
 
@@ -130,6 +131,8 @@ def build_server(
     backup_settings: BackupSettings | None = None,
     backup_poll_interval: float = 30.0,
     backup_max_poll_failures: int = 20,
+    supervisor_poll_interval: float = 30.0,
+    supervisor_max_poll_failures: int = 120,
 ) -> FastMCP:
     os.environ.setdefault("FASTMCP_DOCKET_EXECUTION_TTL", "PT24H")
 
@@ -497,6 +500,10 @@ def build_server(
         lambda: backup_cfg().location_password,
         backup_poll_interval,
         backup_max_poll_failures,
+    )
+
+    register_supervisor(
+        mcp, sddc, vcenter, supervisor_poll_interval, supervisor_max_poll_failures
     )
 
     return mcp

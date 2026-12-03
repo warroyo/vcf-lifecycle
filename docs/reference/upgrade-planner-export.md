@@ -41,7 +41,8 @@ titles vary between exports.
 | VCF Automation, VCF Operations or another VCF management component | Fleet Lifecycle |
 | Avi Load Balancer | Avi controller |
 | SDDC Manager, NSX Local Manager, vCenter, ESX hosts, NSX finalize | SDDC Manager |
-| vSphere Supervisor, or anything else | Manual: the skill stops until you say the step is done |
+| vSphere Supervisor | vCenter of the domain |
+| Anything else | Manual: the skill stops until you say the step is done |
 
 A title that matches no component, or more than one, becomes a manual step, and the skill asks
 you about it.

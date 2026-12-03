@@ -410,8 +410,8 @@ class VcenterClient:
         resp = await self._request("GET", path, params=params or None)
         return resp.json() if resp.content else None
 
-    async def post(self, path: str, body: dict[str, Any]) -> Any:
-        resp = await self._request("POST", path, json=body)
+    async def post(self, path: str, body: dict[str, Any], **params: Any) -> Any:
+        resp = await self._request("POST", path, json=body, params=params or None)
         return resp.json() if resp.content else None
 
 

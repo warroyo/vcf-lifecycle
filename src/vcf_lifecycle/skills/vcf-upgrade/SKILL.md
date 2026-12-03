@@ -1,6 +1,6 @@
 ---
 name: vcf-upgrade
-description: Upgrade VCF 9.x management components through Fleet Lifecycle, SDDC Manager, NSX, vCenter and ESX, one at a time, following a pasted VCF Upgrade Planner text export. At an Avi Load Balancer step it pauses for the user to check interoperability, then to download and upload the image, and runs the backup, precheck and upgrade. Shows the whole run plan first. Use when asked to plan or run a VCF 9.x upgrade.
+description: Upgrade VCF 9.x management components through Fleet Lifecycle, SDDC Manager, NSX, vCenter and ESX, one at a time, following a pasted VCF Upgrade Planner text export. At an Avi Load Balancer step it pauses for the user to check interoperability, then to download and upload the image, and runs the backup, precheck and upgrade. At a vSphere Supervisor step it pauses for the user to check VKS interoperability, then runs vCenter's Supervisor precheck and upgrade. Shows the whole run plan first. Use when asked to plan or run a VCF 9.x upgrade.
 ---
 
 # VCF upgrade
@@ -16,17 +16,20 @@ Use read tools only in this step. Make no write call until the user confirms the
    components. If SDDC Manager settings are configured, call `sddc_versions` (target
    version), `sddc_domains`, `sddc_release` and `sddc_upgradables` (domain and target
    version) for the instance components, and
-   `sddc_upgrade_options` when the export has NSX, vCenter or ESX steps. If a call fails, show the step as "state unknown" and say why.
+   `sddc_upgrade_options` when the export has NSX, vCenter or ESX steps, and `supervisor_status`
+   (domain) when it has a Supervisor step. If a call fails, show the step as "state unknown" and say why.
 3. **Show the plan** as one table, one row per step of the export, in the export's order:
 
    | # | Component | Current → target | Handled by | Action |
    |---|---|---|---|---|
 
    - **Handled by**: `Fleet Lifecycle`, `SDDC Manager` (SDDC Manager, NSX, vCenter and ESX),
-     `Avi controller` (Avi), or `Not handled: do it yourself` (Supervisor, anything else).
+     `Avi controller` (Avi), `vCenter` (Supervisor), or `Not handled: do it yourself` (anything
+     else).
    - **Action**: `Skip (already at target)`, the tool sequence it will run (for example
      `precheck → apply`, or `plan domain → download → precheck → upgrade`),
-     `user checks interop → user backs up, downloads, uploads → precheck → upgrade` (Avi), or `Manual`.
+     `user checks interop → user backs up, downloads, uploads → precheck → upgrade` (Avi),
+     `user checks interop → precheck → upgrade` (Supervisor), or `Manual`.
    - Below the table, list: the domains `sddc_plan` will set and to which version, the
      bundles `sddc_download` will fetch, and that every precheck, apply, plan, download
      and upgrade stops for the user's approval.
@@ -66,7 +69,7 @@ have `*Important Warnings & Notices:*` and numbered `*Execution Procedures:*`.
   | SDDC Manager | SDDC Manager, SDDC_MANAGER bundle |
   | NSX Managers (the manager upgrade) | SDDC Manager, `sddc_upgrade_nsx` stage `manager` |
   | vCenter | SDDC Manager, `sddc_upgrade_vcenter` |
-  | vSphere Supervisor | Manual |
+  | vSphere Supervisor | Supervisor step, one row per Supervisor on the domain's vCenter |
   | ESX hosts | One row per numbered Execution Procedure, in the export's order. The procedure that upgrades ESX is SDDC Manager `sddc_upgrade_esx`; every other procedure is Manual. For a procedure that builds or imports the image, show whether `sddc_upgrade_options` already lists an image at the target, and let the user say whether the row is done |
   | NSX finalize (Edges and hosts) | SDDC Manager, `sddc_upgrade_nsx` stage `dataplane` |
   | anything else | Manual; list it back to the user |
@@ -142,8 +145,9 @@ Never call `vsp_health` here; it is for VCF management components only.
    | HOST, once per cluster | `sddc_upgrade_esx` | Which cluster? Which image? Quick Boot? Maintenance window? |
    | NSX_T_MANAGER, export phase `NSX Finalize` | `sddc_upgrade_nsx` stage `dataplane` | Maintenance window for Edge traffic? |
 
-   - Follow the export where it puts a Supervisor or other manual step between these: stop
-     there and wait until the user says it is done.
+   - Follow the export where it puts a Supervisor step or a manual step between these: run
+     the Supervisor step (see "Supervisor step"), or stop at the manual step and wait until
+     the user says it is done.
    - vCenter with ReducedDowntimeMigration switches over by itself. A manual or scheduled
      switchover is done in the VCF Operations UI. SDDC Manager may reject logins meanwhile;
      UNKNOWN from `sddc_wait` is not a failure: call `sddc_task` and, if it still runs,
@@ -201,8 +205,9 @@ The user does this check, not you. Do not look compatibility up, and do not say 
 combination is supported. Show:
 
 - The Avi versions, current and target, next to the installed and target vCenter, NSX and
-  ESX versions from `sddc_versions`, and any Supervisor version in the export. Tell the user
-  to look up the Supervisor version if they run one and it is not shown.
+  ESX versions from `sddc_versions`, and the Supervisor versions, current from
+  `supervisor_status` and target from the export. If `supervisor_status` fails, tell the user
+  to look the Supervisor version up.
 - What to check in the Broadcom Interoperability Matrix
   (https://interopmatrix.broadcom.com):
   1. Target Avi with the versions that will be in place right after the Avi step.
@@ -271,6 +276,70 @@ Stop and wait until the user says both are done. Start no other step meanwhile.
 
 FAILED or UNKNOWN: mark the row `Failed`, report it and stop. Never roll back or retry.
 
+## Supervisor step
+
+Run this when the run reaches the Supervisor row, at the place the export gives it. The
+Supervisor runs on the domain's vCenter, so the vCenter step before it must be done. Never call
+`vsp_health` here.
+
+### 1. Read the state and pick the version
+
+Call `supervisor_status` for the domain, without a target first.
+- One row per Supervisor. If a Supervisor is already at the export's version, mark its row
+  `Skipped`.
+- Stop and report it if a Supervisor is not `config_status` RUNNING and `kubernetes_status`
+  READY, or its upgrade `state` is not READY. An ERROR state is for the user to resolve in
+  vCenter.
+- The export names the Supervisor target, often only by Kubernetes minor or VCF release.
+  vCenter's versions look like `v1.34.11+vmware.5-vsc9.1.2.0-25946533`: Kubernetes version,
+  then `vsc` and the VCF release. Show `available_versions` and match the export to exactly one
+  of them. If none or more than one matches (for example a newer Kubernetes minor is also
+  offered), ask the user which one. Never pick one yourself, and never use a version that is
+  not in `available_versions`.
+- Call `supervisor_status` again with that `target_version` and show the compatibility. Report
+  `degraded_capabilities` and any `incompatibility_reasons`. INCOMPATIBLE means stop.
+
+### 2. Pause: the user checks interoperability
+
+The user does this check, not you. Do not say whether a combination is supported. Show the
+current and target Supervisor versions next to the vCenter, ESX and NSX versions from
+`sddc_versions` and the Avi version, and ask the user to check in the Broadcom
+Interoperability Matrix (https://interopmatrix.broadcom.com):
+
+1. The target Supervisor with the VKS (vSphere Kubernetes Service) version installed on it,
+   and with every VKr (Kubernetes release) its VKS clusters run. A Supervisor version can drop
+   a VKS version; then VKS is upgraded first, which these tools do not do.
+2. The target Supervisor with the vCenter, ESX, NSX and Avi versions in place now and at the
+   end of the run.
+3. That current to target Supervisor is a supported hop, in the Supervisor release notes.
+
+Then **stop and ask the user to confirm they checked all three and they passed.** Go on only
+after an explicit yes at this step. If they are unsure or found a problem, stop.
+
+### 3. Precheck, upgrade, verify
+
+Per Supervisor, strictly in this order:
+
+1. `supervisor_precheck` (domain, supervisor id, target version) ->
+   `supervisor_wait_precheck` with the arguments and `since` it returned. If the result has a
+   `note`, it may be an earlier run's result: tell the user and ask before going on.
+2. Judge the precheck by its `errors`, `warnings` and `unknown`, never by its status alone.
+   Any ERROR or unknown condition means stop and report it. On WARNING, show every warning
+   (type, description, messages). Do not recommend accepting one. The user either fixes it and
+   has the precheck run again, or explicitly accepts it by its type; "go on" is not enough.
+3. Tell the user what the upgrade does: the control plane VMs are replaced one at a time, the
+   Supervisor components on the ESX hosts are upgraded, and the Supervisor API can be briefly
+   unavailable. It can take more than an hour. Ask about a maintenance window.
+4. `supervisor_upgrade` (same arguments, plus `accept_warnings` with exactly the types the
+   user accepted) -> `supervisor_wait`. If `supervisor_upgrade` says the request may have
+   started, do not send it again; call `supervisor_status`.
+5. `supervisor_status`: mark the row `Done` only when `supervisor_wait` returned SUCCEEDED and
+   the Supervisor is RUNNING and READY at the target. UNHEALTHY, FAILED or UNKNOWN: mark the
+   row `Failed`, report it and stop. vCenter can resume a failed Supervisor upgrade; that is
+   the user's call, in vCenter. Never retry.
+6. Ask the user to check that VKS clusters, Supervisor Services and vSphere Pods are healthy,
+   and wait for the answer before the next step.
+
 ## Known issues
 
 Issues hit in earlier runs. If you see one again, tell the user it is known, cite the reference
@@ -306,7 +375,8 @@ At the end, or at any stop, show the plan table again with each row marked `Done
 `Manual`, so the user sees what is left.
 
 Rules:
-- One component at a time. Never start a step while another Fleet, SDDC, Avi or backup task is running.
+- One component at a time. Never start a step while another Fleet, SDDC, Avi, Supervisor or
+  backup task is running.
 - Stop on any failure (a top-level task status of FAILED, or unhealthy VSP), report it, and
   wait for the user. Never retry on your own.
 - Judge success only by the task's top-level status. Failed stages and sub-tasks inside a
