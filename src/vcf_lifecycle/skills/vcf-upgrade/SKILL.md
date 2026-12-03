@@ -105,7 +105,8 @@ Order inside the fleet lifecycle phase:
 
 Per component, strictly in this order:
 `vsp_health` -> `fleet_precheck` -> `fleet_wait` -> `fleet_apply` -> `fleet_wait` ->
-`vsp_health` -> report the result and mark the row done.
+`fleet_components` (the component must now be at the plan's target version; if not, mark the
+row `Failed`, report it and stop) -> `vsp_health` -> report the result and mark the row done.
 
 ## SDDC Manager rows
 
@@ -259,7 +260,10 @@ Rules:
 - Stop on any failure (a top-level task status of FAILED, or unhealthy VSP), report it, and
   wait for the user. Never retry on your own.
 - Judge success only by the task's top-level status. Failed stages and sub-tasks inside a
-  task can recover.
+  task can recover. For Fleet, that status is the component task's (for example
+  `AUTOMATION_PRECHECK_91`), not the `*_PLAN_EXECUTION` task that `fleet_precheck` and
+  `fleet_apply` return: Fleet marks the plan execution SUCCEEDED even when the component task
+  fails. `fleet_wait` follows the component task and returns its status; trust that.
 - COMPLETED_WITH_WARNING is not success: report the warnings and ask the user before
   going on.
 - The write tools ask the user for approval each time. If they decline, stop.

@@ -183,6 +183,19 @@ status, reporting the current stage as progress. It gives up after 15 consecutiv
 (5xx or connection failures) and returns status `UNKNOWN`. Only the top-level task status
 counts; failed stages inside a task can recover.
 
+The task id from `fleet_precheck` and `fleet_apply` is a plan execution
+(`FLEET_PRECHECK_PLAN_EXECUTION`, `FLEET_UPGRADE_PLAN_EXECUTION`). It only starts a component
+task (for example `AUTOMATION_PRECHECK_91` or `VSP_COMPONENT_UPGRADE`) and Fleet marks it
+SUCCEEDED even when that component task fails. So when a plan execution succeeds,
+`fleet_wait` finds the component task, waits for it, and returns its status. Fleet lists the
+component task in the plan task's `subTasks`, and the component task names the plan task in
+its `parentTaskId`; `fleet_wait` uses both. The result lists them in `component_tasks`; a
+failed one is in `failed_task`, with its last messages in `recent_messages`. If no component
+task turns up, the status is `UNKNOWN`.
+
+`GET /tasks` (and so `fleet_tasks`) lists component tasks but not plan executions; read a
+plan execution with `fleet_task` and its id.
+
 `sddc_wait(task_id)` does the same for `GET /v1/tasks/{id}`. It gives up after 240
 consecutive errors (connection failures or 5xx), about 2 hours, or 60 rejected logins (401 after
 a re-login), because an upgrade can restart SDDC Manager or the vCenter it logs in through. A 404 or other 4xx ends it at once
