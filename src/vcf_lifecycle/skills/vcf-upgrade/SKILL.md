@@ -251,6 +251,34 @@ Stop and wait until the user says both are done. Start no other step meanwhile.
 
 FAILED or UNKNOWN: mark the row `Failed`, report it and stop. Never roll back or retry.
 
+## Known issues
+
+Issues hit in earlier runs. If you see one again, tell the user it is known, cite the reference
+below, and follow the rules here. Do not work around anything else on your own.
+
+### SDDC Manager precheck: "VCF Release <build> not found in LCM Manifest"
+
+Seen on the SDDC_MANAGER precheck for VCF 9.1.1 to 9.1.2, as the only ERROR.
+`/var/log/vmware/vcf/lcm/lcm-debug.log` on SDDC Manager shows
+`java.lang.RuntimeException: VCF Release 9.1.2.0.25936686 not found in LCM Manifest`, thrown from
+`LcmManifestServiceImpl.vmwBomsIdentical` in `CompatibilityPrecheckAction`. The compatibility
+check looks the release up by the SDDC Manager build number instead of the VCF release number.
+The manifest does contain the release.
+
+- Reference: Broadcom KB 458864 (https://knowledge.broadcom.com/external/article/458864). The
+  KB covers 9.1.0 to 9.1.1 only. For 9.1.2 the evidence is one lab report
+  (https://cosmin.us/upgrading-vcf-9-1-1-to-vcf-9-1-2-step-by-step/).
+- The KB workaround sets `vcf.compatibility.controllers.compatibilityCheckEnabled=false` in
+  `/opt/vmware/vcf/lcm/lcm-app/conf/compatibility.flag` and restarts `lcm`. It needs root on
+  the appliance. The user decides and applies it; never run it yourself. Offer a Broadcom
+  support case as the alternative, since the KB does not cover 9.1.2.
+- The precheck can still report the same ERROR after the workaround, while SDDC Manager
+  accepts the upgrade. The rule that any precheck ERROR means stop still applies. Run
+  `sddc_upgrade` only when the user explicitly tells you to go on despite this specific
+  ERROR, and only if it is still the only ERROR.
+- After the SDDC Manager upgrade, ask the user to check that the flag is back to `true` and,
+  if they had to change it, to restart `lcm` again.
+
 ## When the run stops
 
 At the end, or at any stop, show the plan table again with each row marked `Done`,
