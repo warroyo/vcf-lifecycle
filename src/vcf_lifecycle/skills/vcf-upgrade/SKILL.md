@@ -121,15 +121,17 @@ Never call `vsp_health` here; it is for VCF management components only.
    anything else stop and list it back to the user. If the export's next step is not the one
    SDDC Manager offers, stop and ask the user.
 3. **Per component, strictly in this order:**
-   `sddc_download` (only if the download status is not SUCCESSFUL) -> `sddc_wait` ->
-   `sddc_precheck` (with the component; ESX also needs the `cluster_id`) -> `sddc_wait` ->
-   `sddc_precheck_result` -> the component's upgrade tool below -> `sddc_wait` -> check the
-   new version -> report the result and mark the row done.
-   Each write tool returns an SDDC task id; pass it to `sddc_wait`. The upgrade restarts
+   `sddc_download` (only if the download status is not SUCCESSFUL) -> `sddc_wait_download`
+   (with the bundle id) -> `sddc_precheck` (with the component; ESX also needs the
+   `cluster_id`) -> `sddc_wait_precheck` (with the run id) -> the component's upgrade tool
+   below -> `sddc_wait` -> check the new version -> report the result and mark the row done.
+   Go on only when the download ends SUCCESSFUL; anything else, stop and report it.
+   The upgrade tools return an SDDC task id; pass it to `sddc_wait`. The upgrade restarts
    SDDC Manager, so `sddc_wait` can take a long while; that is expected.
-   A SUCCESSFUL precheck task does not mean the checks passed: call `sddc_precheck_result`
-   with the same id. Any ERROR means stop and report it. A WARNING: report it and ask the
-   user before the upgrade.
+   `sddc_wait_precheck` returns the findings. Judge the precheck by its `errors` and
+   `warnings`, never by its status: a run can end COMPLETED_WITH_SUCCESS with an ERROR. Any
+   ERROR means stop and report it. A WARNING: report it and ask the user before the upgrade.
+   `sddc_precheck_result` reads the same findings again, with a severity filter.
 4. **Which upgrade tool**, after the user answered the questions. Never answer them yourself.
 
    | Bundle | Tool | Ask the user first |

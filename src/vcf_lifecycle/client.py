@@ -177,6 +177,9 @@ class SddcClient:
     async def bundles(self) -> list[dict[str, Any]]:
         return (await self.get("/bundles")).get("elements", [])
 
+    async def bundle(self, bundle_id: str) -> dict[str, Any]:
+        return await self.get(f"/bundles/{bundle_id}")
+
     async def upgrades(self) -> list[dict[str, Any]]:
         return (await self.get("/upgrades")).get("elements", [])
 

@@ -59,9 +59,10 @@ def setup(
     get(f"/upgradables/domains/{DOMAIN}", upgradables)
     get("/bundles", {"elements": [bundle()] if bundles is None else bundles})
     get("/sddc-managers", {"elements": [{"id": "m", "version": "9.1.1.0.25713928"}]})
-    mock.post(f"{SDDC}/system/check-sets/queries").mock(
-        return_value=httpx.Response(200, json=query)
-    )
+    if query is not None:
+        mock.post(f"{SDDC}/system/check-sets/queries").mock(
+            return_value=httpx.Response(200, json=query)
+        )
     return {
         "plan": mock.patch(f"{SDDC}/releases/domains/{DOMAIN}").mock(
             return_value=httpx.Response(200)
@@ -103,6 +104,7 @@ async def test_download_sends_download_now(mock, make_client, mode):
     routes = setup(mock, bundles=[bundle("PENDING")])
     text = await call(make_client, "sddc_download", {"bundle_id": BUNDLE}, mode=mode)
     assert "task-d" in text
+    assert f"sddc_wait_download with bundle id {BUNDLE}" in text
     assert json.loads(routes["download"].calls[0].request.content) == {
         "bundleDownloadSpec": {"downloadNow": True}
     }
@@ -112,7 +114,7 @@ async def test_download_sends_download_now(mock, make_client, mode):
 async def test_precheck_runs_selected_check_sets(mock, make_client, mode):
     routes = setup(mock)
     text = await call(make_client, "sddc_precheck", {"domain_id": DOMAIN}, mode=mode)
-    assert "task-p" in text and "run id" in text
+    assert "task-p" in text and "Run id" in text
     assert json.loads(routes["precheck"].calls[0].request.content) == {
         "queryId": "q-1",
         "resources": [
@@ -124,7 +126,7 @@ async def test_precheck_runs_selected_check_sets(mock, make_client, mode):
                 "checkSets": [{"checkSetId": "cs-1"}, {"checkSetId": "cs-2"}],
             }
         ],
-        "metadata": {"targetVersion": "9.1.2.0"},
+        "metadata": {"targetVersion": "9.1.2.0.25"},
     }
     assert json.loads(mock.calls.last.request.content)["queryId"] == "q-1"
     query = next(
@@ -135,7 +137,9 @@ async def test_precheck_runs_selected_check_sets(mock, make_client, mode):
         "domains": [
             {
                 "domainId": DOMAIN,
-                "resources": [{"resourceType": "SDDC_MANAGER", "resourceTargetVersion": "9.1.2.0"}],
+                "resources": [
+                    {"resourceType": "SDDC_MANAGER", "resourceTargetVersion": "9.1.2.0.25"}
+                ],
             }
         ],
     }
@@ -321,12 +325,21 @@ async def test_precheck_refuses_without_plan(mock, make_client):
     assert sent(routes) == {}
 
 
-async def test_precheck_refuses_when_no_check_sets(mock, make_client):
-    q = {"queryId": "q", "resources": [{**QUERY["resources"][0], "checkSets": None}]}
+async def test_precheck_without_check_set_ids_selects_all(mock, make_client):
+    # SDDC Manager 9.1 answers the query without checkSets; the UI then sends [{}].
+    q = {"queryId": "q", "resources": [{k: v for k, v in QUERY["resources"][0].items() if k != "checkSets"}]}
     routes = setup(mock, query=q)
-    assert "no upgrade check sets" in await refused(
-        make_client, "sddc_precheck", {"domain_id": DOMAIN}
-    )
+    text = await call(make_client, "sddc_precheck", {"domain_id": DOMAIN}, mode="legacy")
+    assert "task-p" in text and "sddc_wait_precheck" in text, text
+    run = json.loads(routes["precheck"].calls[0].request.content)
+    assert run["resources"][0]["checkSets"] == [{}]
+    assert run["metadata"] == {"targetVersion": "9.1.2.0.25"}
+
+
+async def test_precheck_refuses_when_no_bundle_is_next(mock, make_client):
+    routes = setup(mock, upgradables={"elements": []})
+    text = await refused(make_client, "sddc_precheck", {"domain_id": DOMAIN})
+    assert "no SDDC_MANAGER bundle" in text
     assert sent(routes) == {}
 
 

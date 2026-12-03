@@ -42,7 +42,7 @@ custom patches (custom BOM) and clusters without an image.
 | `sddc_task(task_id)` | top-level status, current step, last few sub-tasks and error messages |
 | `sddc_versions(target_version)` | installed vCenter, NSX and ESX versions, Avi clusters (version, status), the target release's BOM versions, and the Avi controller image version to download; failed reads are listed in `errors` |
 | `sddc_upgrade_options(domain_id, target_version)` | NSX and vCenter instances, vCenter upgrade mechanisms, clusters with ESX versions, cluster images; failed reads are listed in `errors` |
-| `sddc_precheck_result(run_id, severity=None)` | `GET /v1/system/check-sets/{runId}?includeSummary=true`: status, counts per severity, first 20 ERROR and WARNING items (message and remediation, 300 characters each) |
+| `sddc_precheck_result(run_id, severity=None)` | `GET /v1/system/check-sets/{runId}` (without `includeSummary`, which drops `validationResult`): status, counts per severity, first 20 ERROR and WARNING items (message and remediation, 300 characters each) |
 
 For SDDC Manager bundles `from_version` is the live version from `/sddc-managers`; the
 bundle's own `fromVersion` is a placeholder.
@@ -124,28 +124,44 @@ Declining or cancelling the approval sends nothing.
 
 Each approval names the domain, component, current and target version, and the id involved.
 Declining or cancelling sends nothing. Each tool returns the SDDC task id, except
-`sddc_plan`, which creates no task.
+`sddc_plan`, which creates no task. Follow a download with `sddc_wait_download` and the bundle
+id, not with `sddc_wait`: SDDC Manager answers `GET /v1/tasks/{id}` with 404 for the download
+task.
 
 | Tool | Request | Body |
 | - | - | - |
 | `sddc_plan(domain_id, target_version)` | `PATCH /v1/releases/domains/{domainId}` | `{"targetVersion": ...}` |
 | `sddc_download(bundle_id)` | `PATCH /v1/bundles/{id}` | `{"bundleDownloadSpec": {"downloadNow": true}}` |
-| `sddc_precheck(domain_id, component="SDDC_MANAGER", cluster_id=None)` | `POST /v1/system/check-sets/queries`, then `POST /v1/system/check-sets` | query: `{"checkSetType": "UPGRADE", "domains": [{"domainId", "resources": [{"resourceType", "resourceId", "resourceTargetVersion"}]}]}`; run: `queryId`, the resources with all their offered `checkSets`, `metadata.targetVersion` |
+| `sddc_precheck(domain_id, component="SDDC_MANAGER", cluster_id=None)` | `POST /v1/system/check-sets/queries`, then `POST /v1/system/check-sets` | query: `{"checkSetType": "UPGRADE", "domains": [{"domainId", "resources": [{"resourceType", "resourceId", "resourceTargetVersion": <build>}]}]}`; run: `queryId`, the resources with their `checkSets` (or `[{}]` when the query returned none), `metadata.targetVersion: <build>` |
 | `sddc_upgrade(domain_id, bundle_id)` | `POST /v1/upgrades` | `{"bundleId", "resourceType": "DOMAIN", "resourceUpgradeSpecs": [{"resourceId": domain_id, "upgradeNow": true}]}` |
 
 | `sddc_upgrade_nsx(domain_id, bundle_id, stage)` | `POST /v1/upgrades` | as above, plus `nsxtUpgradeUserInputSpecs: [{"nsxtId": <VIP FQDN>, "nsxtUpgradeOptions": {"isMpUpgrade", "isDatapathApplianceUpgrade"}}]`; `stage` `manager` or `dataplane` sets exactly one flag |
 | `sddc_upgrade_vcenter(domain_id, bundle_id, mechanism, temporary_ip, subnet_mask, gateway)` | `POST /v1/upgrades` | as above, plus `vcenterUpgradeUserInputSpecs: [{"resourceId": <vCenter id>, "upgradeMechanism", "temporaryNetwork", "switchoverType": "AUTOMATIC"}]` (no `switchoverType` for `InPlace`) |
 | `sddc_upgrade_esx(domain_id, bundle_id, cluster_id, image_id, quick_boot=False)` | `POST /v1/upgrades` | `{"bundleId", "resourceType": "CLUSTER", "resourceUpgradeSpecs": [{"resourceId": cluster_id, "upgradeNow": true, "personalitySpec": {"personalityId": image_id}}]}` |
 
-`sddc_precheck` for NSX, VCENTER and ESX first asks SDDC Manager which resources the domain
-has and picks them by their inventory ids; ESX is checked per cluster.
+`sddc_precheck` does what the VCF Operations UI does on 9.1 (read from a browser capture of its
+Run Prechecks button):
 
-`runId` is the id of the Task that `POST /v1/system/check-sets` returns (the spec calls it the
-"UUID of the task"), so `sddc_precheck` returns one id to use for both `sddc_wait` and
-`sddc_precheck_result`. A SUCCESSFUL task does not mean the checks passed: read the result.
-Findings are collected from `validationResult` and `inputValidationErrors` (notifications with
-`severity` ERROR, WARNING or INFO; a bare error counts as ERROR) and from
-`presentedArtifactsMap`.
+- The target is the component's **build** from its next bundle in `upgradables` (for example
+  `9.1.2.0.25936686`), not the VCF release (`9.1.2.0`). The tool refuses a component that has
+  no bundle there: SDDC Manager prechecks the component it offers next.
+- SDDC_MANAGER is queried by type alone. NSX, VCENTER and ESX are first looked up with a query
+  without resources, then picked by their inventory ids; ESX is checked per cluster.
+- SDDC Manager 9.1 answers the query without `checkSets`. The run then sends
+  `"checkSets": [{}]`, which selects every check. Check-set ids are sent when the query
+  returns them.
+
+The run id that `POST /v1/system/check-sets` returns is not an SDDC task:
+`GET /v1/tasks/{id}` answers 404. Follow it with `sddc_wait_precheck`, which polls
+`GET /v1/system/check-sets/{id}` until the status is no longer IN_PROGRESS and returns the
+findings.
+
+The run's status does not mean the checks passed: a run has been seen to end
+`COMPLETED_WITH_SUCCESS` with an ERROR in `validationResult`. Findings are collected from
+`validationResult` and `inputValidationErrors` (notifications with `severity` ERROR, WARNING or
+INFO; a bare error counts as ERROR) and from `presentedArtifactsMap`. If the
+`validation-domain-summary` counts more failed validations than were parsed, or the status is
+COMPLETED_WITH_FAILURE with no parsed ERROR, an extra ERROR item says so.
 
 Custom patches are never sent. Refusals, checked before asking for approval:
 
@@ -154,8 +170,8 @@ Custom patches are never sent. Refusals, checked before asking for approval:
   no-op); an upgrade or task is running; the version is not in
   `/releases/domains/{id}/future-releases` or is not applicable.
 - `sddc_download`: the bundle is unknown, already SUCCESSFUL, or IN_PROGRESS or SCHEDULED.
-- `sddc_precheck`: the domain has no planned target, or SDDC Manager offers no check sets
-  for the SDDC Manager resource.
+- `sddc_precheck`: the domain has no planned target; `upgradables` has no bundle for the
+  component; the query returns no resource for it.
 - `sddc_upgrade`, in order: an upgrade or task is not in a terminal status; the domain has
   no planned target; the bundle is not in `upgradables` for the domain and target, or is
   not AVAILABLE (this enforces SDDC Manager's order); the bundle is not an SDDC_MANAGER
@@ -200,3 +216,9 @@ plan execution with `fleet_task` and its id.
 consecutive errors (connection failures or 5xx), about 2 hours, or 60 rejected logins (401 after
 a re-login), because an upgrade can restart SDDC Manager or the vCenter it logs in through. A 404 or other 4xx ends it at once
 with status `UNKNOWN`. For anything but SUCCESSFUL it returns the last sub-tasks and errors.
+
+`sddc_wait_download(bundle_id)` follows a download that `sddc_download` started. It polls
+`GET /v1/bundles/{id}` until `downloadStatus` is terminal (SUCCESSFUL, FAILED, CANCELLED and
+the others above) and tolerates errors as `sddc_wait` does. `sddc_wait_precheck(run_id)` does the
+same for a precheck run (see above). A bundle still PENDING after 10
+polls (about 5 minutes) ends it with status PENDING: the download did not start.
