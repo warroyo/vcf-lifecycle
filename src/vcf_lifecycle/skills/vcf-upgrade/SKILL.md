@@ -137,8 +137,8 @@ Never call `vsp_health` here; it is for VCF management components only.
    | Bundle | Tool | Ask the user first |
    |---|---|---|
    | SDDC_MANAGER | `sddc_upgrade` | - |
-   | NSX_T_MANAGER, export phase `NSX Local Manager` | `sddc_upgrade_nsx` stage `manager` | NSX backup taken? |
-   | VCENTER | `sddc_upgrade_vcenter` | vCenter backup taken? Which mechanism of those offered by `sddc_upgrade_options`? For ReducedDowntimeMigration: automatic or own temporary IP? |
+   | NSX_T_MANAGER, export phase `NSX Local Manager` | `sddc_upgrade_nsx` stage `manager` | NSX backup taken? (see "Backups before NSX and vCenter") |
+   | VCENTER | `sddc_upgrade_vcenter` | vCenter backup taken? (see "Backups before NSX and vCenter") Which mechanism of those offered by `sddc_upgrade_options`? For ReducedDowntimeMigration: automatic or own temporary IP? |
    | HOST, once per cluster | `sddc_upgrade_esx` | Which cluster? Which image? Quick Boot? Maintenance window? |
    | NSX_T_MANAGER, export phase `NSX Finalize` | `sddc_upgrade_nsx` stage `dataplane` | Maintenance window for Edge traffic? |
 
@@ -154,6 +154,26 @@ Never call `vsp_health` here; it is for VCF management components only.
      The ESX step is done when every cluster of the domain is at the target.
    - If an upgrade tool says the request may have started, do not send it again; look at
      `sddc_upgrades`.
+
+## Backups before NSX and vCenter
+
+Before `sddc_upgrade_nsx` stage `manager` and before `sddc_upgrade_vcenter`:
+
+1. Call `backup_status` for the domain. Show the age of the newest successful backup of the
+   component (NSX: `nsx.last_succeeded`; vCenter: `vcenter.last_succeeded`), its location and
+   the backup target. If a read is in `errors`, say so.
+2. Ask the user: use that backup, take a new one now with the tool, or say they took one
+   another way. Do not choose for them, and do not call a backup recent enough yourself.
+3. To take one: `nsx_backup` -> `nsx_backup_wait` (with the `previous_backup_id` it returned),
+   or `vcenter_backup` -> `vcenter_backup_wait` (with the job id). `vcenter_backup` uses SDDC
+   Manager's backup location unless the user gives another `location`; ask before
+   choosing parts other than vCenter's defaults. Anything but SUCCEEDED means stop: report
+   it and wait for the user. If a backup tool says the request may have started, do not send
+   it again; call `backup_status`.
+4. If the target is the SDDC Manager appliance itself, the approval says so. Tell the user that
+   a backup there is lost with SDDC Manager, and that the NSX precheck reports it as an ERROR;
+   it is acceptable in a lab only if they say so.
+5. Still ask the explicit "backup taken?" question in the table above before the upgrade.
 
 ## Avi step
 
@@ -286,7 +306,7 @@ At the end, or at any stop, show the plan table again with each row marked `Done
 `Manual`, so the user sees what is left.
 
 Rules:
-- One component at a time. Never start a step while another Fleet, SDDC or Avi task is running.
+- One component at a time. Never start a step while another Fleet, SDDC, Avi or backup task is running.
 - Stop on any failure (a top-level task status of FAILED, or unhealthy VSP), report it, and
   wait for the user. Never retry on your own.
 - Judge success only by the task's top-level status. Failed stages and sub-tasks inside a

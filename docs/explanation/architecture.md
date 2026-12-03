@@ -1,7 +1,9 @@
 # Architecture
 
-The server talks to three APIs: Fleet Lifecycle, SDDC Manager and the Avi controller. With no host
-set for SDDC Manager or Avi, those tools return a clear error and the other tools keep working.
+The server talks to three upgrade APIs: Fleet Lifecycle, SDDC Manager and the Avi controller.
+For backups it also talks to the vCenter and NSX Manager of a domain, whose hosts it reads from
+SDDC Manager. With no host set for SDDC Manager or Avi, those tools return a clear error and the
+other tools keep working.
 
 ## Approvals and refusals
 
@@ -15,7 +17,8 @@ The refusals of each tool are in [tools](../reference/tools.md).
 
 ## Waiting
 
-`fleet_wait`, `sddc_wait`, `sddc_wait_download`, `sddc_wait_precheck` and `avi_wait` run as MCP tasks when the agent supports them, so the
+`fleet_wait`, `sddc_wait`, `sddc_wait_download`, `sddc_wait_precheck`, `avi_wait`,
+`vcenter_backup_wait` and `nsx_backup_wait` run as MCP tasks when the agent supports them, so the
 session stays free while an upgrade runs. Claude Code shows each one in `/tasks` with the
 current stage:
 
@@ -49,10 +52,24 @@ in two and is not supported. You choose what has an impact: the vCenter mechanis
 its image and Quick Boot. One ESX cluster runs at a time, because SDDC Manager takes an image per
 cluster.
 
-The NSX, vCenter and ESX upgrades have only run against mocked HTTP. Their bodies follow the 9.1.2
-API schema. The NSX flags and `nsxtId`, and the cluster-level ESX request with an image, also match
-[one lab's account](https://cosmin.us/vcf-9-1-1-patch-upgrade-order/) of running them. Nothing
-confirms the vCenter `resourceId` yet.
+The SDDC Manager upgrade (`sddc_upgrade`) and the NSX Managers stage (`sddc_upgrade_nsx` stage
+`manager`) have run live through these tools, from VCF 9.1.1 to 9.1.2. The
+vCenter upgrade, the ESX upgrade and the NSX Edges and finalize stage have so far run only against
+mocked HTTP. Their bodies follow the 9.1.2 API schema. The cluster-level ESX request with an image
+also matches [one lab's account](https://cosmin.us/vcf-9-1-1-patch-upgrade-order/) of running it.
+Nothing confirms the vCenter `resourceId` yet.
+
+## Backups before NSX and vCenter
+
+Before the NSX Managers and vCenter upgrades, the skill shows the age of the newest successful
+backup (`backup_status`) and offers to take a new one. `vcenter_backup` starts a file-based
+backup job on vCenter, by default to SDDC Manager's backup location, each run in a new folder.
+`nsx_backup` starts a backup to the target NSX already has, which SDDC Manager sets. Both ask for
+approval and warn when the target is the SDDC Manager appliance itself, since a backup there is
+lost with it.
+
+`backup_status` has run against a live 9.1.1 vCenter and NSX. The two backups themselves have
+only run against mocked HTTP.
 
 ## Avi Load Balancer
 
