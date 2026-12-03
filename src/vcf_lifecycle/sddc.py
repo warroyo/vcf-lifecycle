@@ -593,6 +593,12 @@ def register_sddc(
             )
             if stop is not None:
                 return stop
+            # metadata.targetVersion is looked up as a VCF release: a component build such as
+            # NSX 9.1.2.0.25929667 fails with HTTP 500 ("Failed to retrieve the VCF target
+            # version release"). SDDC Manager's own build works because it is the plan's
+            # targetSddcManagerVersion, so it keeps the build; the rest send the VCF release.
+            # The component build goes only in the query's resourceTargetVersion.
+            release_version = build if component == guards.SDDC_MANAGER else target
             resp = await c.post(
                 "/system/check-sets",
                 {
@@ -612,7 +618,7 @@ def register_sddc(
                         }
                         for res in resources
                     ],
-                    "metadata": {"targetVersion": build},
+                    "metadata": {"targetVersion": release_version},
                 },
             )
         except SddcError as e:
@@ -742,7 +748,7 @@ def register_sddc(
             if not guards.sddc_is_terminal(status):
                 return f"{t.get('name')}: {status} - {_current_step(t)}"
             out = {**_brief_task(t), "summary": f"{t.get('name')} finished {status}."}
-            if guards.sddc_status(status) != "SUCCESSFUL":
+            if guards.sddc_status(status) not in guards.SDDC_SUCCESS:
                 out.update(_recent(t))
             return out
 

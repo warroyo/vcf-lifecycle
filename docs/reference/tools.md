@@ -132,7 +132,7 @@ task.
 | - | - | - |
 | `sddc_plan(domain_id, target_version)` | `PATCH /v1/releases/domains/{domainId}` | `{"targetVersion": ...}` |
 | `sddc_download(bundle_id)` | `PATCH /v1/bundles/{id}` | `{"bundleDownloadSpec": {"downloadNow": true}}` |
-| `sddc_precheck(domain_id, component="SDDC_MANAGER", cluster_id=None)` | `POST /v1/system/check-sets/queries`, then `POST /v1/system/check-sets` | query: `{"checkSetType": "UPGRADE", "domains": [{"domainId", "resources": [{"resourceType", "resourceId", "resourceTargetVersion": <build>}]}]}`; run: `queryId`, the resources with their `checkSets` (or `[{}]` when the query returned none), `metadata.targetVersion: <build>` |
+| `sddc_precheck(domain_id, component="SDDC_MANAGER", cluster_id=None)` | `POST /v1/system/check-sets/queries`, then `POST /v1/system/check-sets` | query: `{"checkSetType": "UPGRADE", "domains": [{"domainId", "resources": [{"resourceType", "resourceId", "resourceTargetVersion": <build>}]}]}`; run: `queryId`, the resources with their `checkSets` (or `[{}]` when the query returned none), `metadata.targetVersion`: the planned VCF release (for example `9.1.2.0`), except SDDC_MANAGER, which sends its build |
 | `sddc_upgrade(domain_id, bundle_id)` | `POST /v1/upgrades` | `{"bundleId", "resourceType": "DOMAIN", "resourceUpgradeSpecs": [{"resourceId": domain_id, "upgradeNow": true}]}` |
 
 | `sddc_upgrade_nsx(domain_id, bundle_id, stage)` | `POST /v1/upgrades` | as above, plus `nsxtUpgradeUserInputSpecs: [{"nsxtId": <VIP FQDN>, "nsxtUpgradeOptions": {"isMpUpgrade", "isDatapathApplianceUpgrade"}}]`; `stage` `manager` or `dataplane` sets exactly one flag |
