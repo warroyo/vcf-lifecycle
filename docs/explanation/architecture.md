@@ -87,8 +87,16 @@ The server does not check VKS or VKr compatibility. The skill pauses for the use
 as it does for Avi, because a Supervisor version can drop support for the VKS version that runs
 on it.
 
-`supervisor_status` and the compatibility check have run against a live 9.1.2 vCenter with a
-9.1.1 Supervisor. The precheck, the upgrade and both waits have only run against mocked HTTP.
+During the "upgrade host" step the Supervisor API only reports INPROGRESS at 50%. The work is
+vSphere Lifecycle Manager's: it applies the new Spherelet solution to each Supervisor cluster and
+puts the hosts in maintenance mode one at a time. When vLCM's host health check fails, vCenter
+retries the apply about once an hour and the Supervisor never leaves 50%. So the tools also read
+the cluster's vLCM tasks, the hosts (vSphere HA state, overall status, vLCM compliance) and DRS
+faults through the VI JSON API, which accepts the same `/api` session, and name the blockers.
+`supervisor_wait` returns STALLED on a failed apply instead of waiting out its timeout.
+
+`supervisor_status`, with the host and vLCM task reads, has run against a live 9.1.2 vCenter
+during a stalled 9.1.1 to 9.1.2 Supervisor upgrade. The compatibility check has run live too. The precheck, the upgrade and both waits have only run against mocked HTTP.
 The request bodies and paths come from that vCenter's vAPI metadata.
 
 ## ESX cluster images

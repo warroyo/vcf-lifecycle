@@ -333,6 +333,11 @@ Call `supervisor_status` for the domain, without a target first.
   not in `available_versions`.
 - Call `supervisor_status` again with that `target_version` and show the compatibility. Report
   `degraded_capabilities` and any `incompatibility_reasons`. INCOMPATIBLE means stop.
+- Show `blockers`. A host whose vSphere HA state is not `master` or `connectedToMaster` (often
+  left uninitialized by the vCenter upgrade) makes vLCM's host health check fail, and the
+  upgrade then stalls at 50% in the host step. Tell the user to run "Reconfigure for vSphere
+  HA" on it in vCenter and call `supervisor_status` again. A red host, a host vLCM cannot check
+  or a DRS fault: show it and ask the user whether to fix it first.
 
 ### 2. Pause: the user checks interoperability
 
@@ -357,7 +362,8 @@ Per Supervisor, strictly in this order:
 
 1. `supervisor_precheck` (domain, supervisor id, target version) ->
    `supervisor_wait_precheck` with the arguments and `since` it returned. If the result has a
-   `note`, it may be an earlier run's result: tell the user and ask before going on.
+   `note`, it may be an earlier run's result: tell the user and ask before going on. Show its
+   `host_warnings` as in step 1.
 2. Judge the precheck by its `errors`, `warnings` and `unknown`, never by its status alone.
    Any ERROR or unknown condition means stop and report it. On WARNING, show every warning
    (type, description, messages). Do not recommend accepting one. The user either fixes it and
@@ -367,7 +373,12 @@ Per Supervisor, strictly in this order:
    unavailable. It can take more than an hour. Ask about a maintenance window.
 4. `supervisor_upgrade` (same arguments, plus `accept_warnings` with exactly the types the
    user accepted) -> `supervisor_wait`. If `supervisor_upgrade` says the request may have
-   started, do not send it again; call `supervisor_status`.
+   started, do not send it again; call `supervisor_status`. While waiting, report the step and
+   percent.
+   On STALLED: show the summary, the failed vLCM task messages, `blockers` and one line per
+   host (name, Spherelet current and target, compliance, maintenance mode, HA state, overall
+   status), then stop for the user. The upgrade is still running and vCenter keeps retrying;
+   once the user fixed the cause, call `supervisor_wait` again. Never cancel or retry it.
 5. `supervisor_status`: mark the row `Done` only when `supervisor_wait` returned SUCCEEDED and
    the Supervisor is RUNNING and READY at the target. UNHEALTHY, FAILED or UNKNOWN: mark the
    row `Failed`, report it and stop. vCenter can resume a failed Supervisor upgrade; that is

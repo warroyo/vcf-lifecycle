@@ -134,6 +134,7 @@ def build_server(
     backup_max_poll_failures: int = 20,
     supervisor_poll_interval: float = 30.0,
     supervisor_max_poll_failures: int = 120,
+    supervisor_stall_seconds: float = 7200.0,
     esx_poll_interval: float = 10.0,
     esx_max_poll_failures: int = 60,
 ) -> FastMCP:
@@ -506,7 +507,12 @@ def build_server(
     )
 
     register_supervisor(
-        mcp, sddc, vcenter, supervisor_poll_interval, supervisor_max_poll_failures
+        mcp,
+        sddc,
+        vcenter,
+        supervisor_poll_interval,
+        supervisor_max_poll_failures,
+        stall_seconds=supervisor_stall_seconds,
     )
 
     register_esx_image(mcp, sddc, vcenter, esx_poll_interval, esx_max_poll_failures)
