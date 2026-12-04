@@ -1,6 +1,6 @@
 ---
 name: vcf-upgrade
-description: Upgrade VCF 9.x management components through Fleet Lifecycle, SDDC Manager, NSX, vCenter and ESX, one at a time, following a pasted VCF Upgrade Planner text export. At an Avi Load Balancer step it pauses for the user to check interoperability, then to download and upload the image, and runs the backup, precheck and upgrade. At a vSphere Supervisor step it pauses for the user to check VKS interoperability, then runs vCenter's Supervisor precheck and upgrade. Shows the whole run plan first. Use when asked to plan or run a VCF 9.x upgrade.
+description: Upgrade VCF 9.x management components through Fleet Lifecycle, SDDC Manager, NSX, vCenter and ESX, one at a time, building and importing the ESX cluster image when needed, following a pasted VCF Upgrade Planner text export. At an Avi Load Balancer step it pauses for the user to check interoperability, then to download and upload the image, and runs the backup, precheck and upgrade. At a vSphere Supervisor step it pauses for the user to check VKS interoperability, then runs vCenter's Supervisor precheck and upgrade. Shows the whole run plan first. Use when asked to plan or run a VCF 9.x upgrade.
 ---
 
 # VCF upgrade
@@ -16,7 +16,8 @@ Use read tools only in this step. Make no write call until the user confirms the
    components. If SDDC Manager settings are configured, call `sddc_versions` (target
    version), `sddc_domains`, `sddc_release` and `sddc_upgradables` (domain and target
    version) for the instance components, and
-   `sddc_upgrade_options` when the export has NSX, vCenter or ESX steps, and `supervisor_status`
+   `sddc_upgrade_options` when the export has NSX, vCenter or ESX steps, `esx_image_status`
+   (domain, the target ESX build) when it has ESX steps, and `supervisor_status`
    (domain) when it has a Supervisor step. If a call fails, show the step as "state unknown" and say why.
 3. **Show the plan** as one table, one row per step of the export, in the export's order:
 
@@ -70,7 +71,7 @@ have `*Important Warnings & Notices:*` and numbered `*Execution Procedures:*`.
   | NSX Managers (the manager upgrade) | SDDC Manager, `sddc_upgrade_nsx` stage `manager` |
   | vCenter | SDDC Manager, `sddc_upgrade_vcenter` |
   | vSphere Supervisor | Supervisor step, one row per Supervisor on the domain's vCenter |
-  | ESX hosts | One row per numbered Execution Procedure, in the export's order. The procedure that upgrades ESX is SDDC Manager `sddc_upgrade_esx`; every other procedure is Manual. For a procedure that builds or imports the image, show whether `sddc_upgrade_options` already lists an image at the target, and let the user say whether the row is done |
+  | ESX hosts | One row per numbered Execution Procedure, in the export's order. The procedure that upgrades ESX is SDDC Manager `sddc_upgrade_esx`. "Build ESX image in vCenter" is `esx_image_build` and "Importing Images for Lifecycle" is `esx_image_import` (see "ESX image"); every other procedure is Manual. For the build and import rows, show from `esx_image_status` whether the cluster image and an SDDC Manager image are already at the target; if so, offer to mark the row done |
   | NSX finalize (Edges and hosts) | SDDC Manager, `sddc_upgrade_nsx` stage `dataplane` |
   | anything else | Manual; list it back to the user |
   | any phase with numbered Execution Procedures beyond the upgrade itself | Same as ESX: the procedures the tools do not run become Manual rows, in the export's order |
@@ -153,11 +154,45 @@ Never call `vsp_health` here; it is for VCF management components only.
      UNKNOWN from `sddc_wait` is not a failure: call `sddc_task` and, if it still runs,
      `sddc_wait` again. Afterwards ask the user to check vCenter and the Supervisor.
    - ESX needs a cluster image with the bundle's exact ESX version in SDDC Manager. If
-     `sddc_upgrade_options` lists none, the user builds it in vSphere Lifecycle Manager, with
-     their vendor add-ons, and imports it in VCF Operations. Never pick another image.
-     The ESX step is done when every cluster of the domain is at the target.
+     `sddc_upgrade_options` lists none, run "ESX image" below for the cluster. Never pick
+     another image. The ESX step is done when every cluster of the domain is at the target.
    - If an upgrade tool says the request may have started, do not send it again; look at
      `sddc_upgrades`.
+
+## ESX image
+
+Before `sddc_upgrade_esx` of a cluster, when SDDC Manager has no image at the target ESX build.
+One cluster at a time, at the export's build and import rows.
+
+1. `esx_image_status` (domain, target ESX build). Show the cluster's current image: base image,
+   vendor add-on, components, hardware support, the hosts' installed ESX, its compliance, and
+   any open draft. Report the
+   depot sync state, failed UMDS sync tasks and read `errors`. If `library_images` has an image
+   at the target, ask the user whether to import that one (step 7 with `vcenter_image_id`)
+   instead of building one.
+2. If `target_in_depot` is false: the ESX (HOST) bundle of the target must be downloaded in
+   SDDC Manager first. If `esx_bundles` shows it not SUCCESSFUL (the UI calls PENDING
+   "Available"), ask to run `sddc_download` with its id -> `sddc_wait_download`. Then ask to run
+   `esx_depot_sync` (domain, target) -> `sddc_wait`, and call `esx_image_status` again.
+   Still missing: stop and report it.
+3. If the image has a vendor add-on, components or hardware support, show the versions the
+   depot holds of each (`add_on_in_depot`, `components_in_depot`) and ask the user whether to
+   keep them or which new versions to use. Never pick an add-on or component version yourself.
+   Hardware support (firmware) is always kept; changing it is the user's job in vCenter.
+4. Tell the user what the build does: it creates a draft with the new base image, validates it
+   and commits it. After the commit every host of the cluster is non-compliant until
+   `sddc_upgrade_esx`. Nothing is remediated now.
+5. `esx_image_build` (domain, cluster, target, plus `add_on` or `components` only as the user
+   said). If it says the validation failed, show the errors and warnings and stop. On warnings
+   only, show each one; run it again with `accept_warnings` only after the user explicitly
+   accepts them all. If it says the commit may have happened, call `esx_image_status` before
+   anything else.
+6. `esx_image_wait` with the commit task id. Anything but SUCCEEDED: stop and report it.
+7. Ask the user for the image name (suggest `<cluster>-esx-<target>`), then `esx_image_import`
+   (domain, name, `cluster_id` or the chosen `vcenter_image_id`, `expected_version` = target)
+   -> `sddc_wait`. Then
+   `sddc_upgrade_options` must list the image at the target; mark the build and import rows
+   done and go on to the ESX upgrade with that image id.
 
 ## Backups before NSX and vCenter
 

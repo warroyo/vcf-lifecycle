@@ -91,6 +91,30 @@ on it.
 9.1.1 Supervisor. The precheck, the upgrade and both waits have only run against mocked HTTP.
 The request bodies and paths come from that vCenter's vAPI metadata.
 
+## ESX cluster images
+
+SDDC Manager upgrades ESX to a cluster image it already has. The export's procedures "Build ESX
+image in vCenter" and "Importing Images for Lifecycle" make that image. `esx_image_build` does
+the first with vSphere Lifecycle Manager's draft API: it copies the cluster's image into a
+draft, changes only the base image, validates it and commits it. It never remediates; SDDC
+Manager's ESX upgrade does. `esx_image_import` then refers SDDC Manager to that cluster's image,
+or to an image of vCenter's image library.
+
+Everything else goes through SDDC Manager: the hosts' installed ESX, image compliance, SDDC
+Manager's cluster images, the image library (SDDC Manager's repository images query), the depot
+sync state, the UMDS depot sync and the import. SDDC Manager 9.1 has no operation that composes
+an image, and no read of a cluster's desired image, the vLCM depot contents or drafts, so the
+build and those reads use the vCenter API.
+
+The tool keeps the vendor add-on and components as they are. It does not decide whether they
+fit the new base image; vLCM's validation does, and the tool commits nothing that fails it. A
+new add-on or component version is the user's choice.
+
+`esx_image_status` has run against a live 9.1.2 SDDC Manager and vCenter. The vCenter draft
+paths come from that vCenter's vAPI metadata, and the SDDC Manager writes follow the 9.1.1 API
+reference. The draft, the commit, the UMDS sync and the import have only run against mocked
+HTTP.
+
 ## Avi Load Balancer
 
 SDDC Manager does not upgrade Avi, and the VCF depot carries only the install OVA. So the
