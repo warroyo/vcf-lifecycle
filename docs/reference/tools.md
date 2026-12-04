@@ -60,7 +60,7 @@ bundle's own `fromVersion` is a placeholder.
 
 | Tool | Returns |
 | - | - |
-| `supervisor_status(domain_id, target_version=None)` | the domain's vCenter, and for each Supervisor on it: name, `config_status`, `kubernetes_status`, upgrade `state` (READY, INPROGRESS, ERROR), current, desired and available versions, last upgrade date, and the precheck results per target version with counts of errors, warnings, info and unknown conditions. With `target_version`, also vCenter's compatibility check of that version (COMPATIBLE, COMPATIBLE_AND_DEGRADED or INCOMPATIBLE, with reasons and degraded capabilities). Failed reads are listed in `errors` |
+| `supervisor_status(domain_id, target_version=None)` | the domain's vCenter, and for each Supervisor on it: name, `config_status`, `kubernetes_status`, upgrade `state` (READY, INPROGRESS, ERROR), current, desired and available versions, last upgrade date, and the precheck results per target version with counts of errors, warnings, info and unknown conditions. With `target_version`, also vCenter's compatibility check of that version (COMPATIBLE, COMPATIBLE_AND_DEGRADED or INCOMPATIBLE, with reasons and degraded capabilities). Also the Supervisor conditions that are not TRUE (`/supervisors/{supervisor}/conditions`) and, per Supervisor cluster (`/supervisors/{supervisor}/topology`), one row per host: Spherelet solution version current and target, vLCM compliance and its errors (`/api/esx/settings/clusters/{cluster}/software/compliance`), maintenance mode, vSphere HA state, overall status, configuration issues and triggered alarms (VI JSON API), plus DRS faults. `blockers` lists, in plain sentences: hosts that are not connected, are red, cannot be checked by vLCM or whose HA agent is not `master` or `connectedToMaster`, failed vLCM solution applies and DRS faults. During an upgrade also `upgrade_progress` (step, percent, component counts by status and the components that are not TRUE), the `com.vmware.wcp.upgrade` task, and the cluster's vLCM and maintenance mode tasks since that task started (`vlcm_tasks`, the last 20, from a task history collector that is destroyed after the read) with `failed_apply_attempts`. Failed reads are listed in `errors` |
 
 Supervisor versions are vCenter's own strings, for example
 `v1.34.11+vmware.5-vsc9.1.2.0-25946533`: the Kubernetes version, then `vsc` and the VCF
@@ -173,12 +173,21 @@ returns the one it has with a `note` that it may be from an earlier run.
 
 | Supervisor | Result |
 | - | - |
-| INPROGRESS | keeps waiting; progress shows the percentage and message |
+| INPROGRESS | keeps waiting; progress shows the percentage and step |
+| INPROGRESS, and a vLCM `ClusterApplySolutionTask` on a Supervisor cluster failed after the wait started (read from the cluster's recent tasks each poll) | STALLED, with the failed applies |
+| INPROGRESS at the same step and percent for 2 hours | STALLED |
 | READY at the target | SUCCEEDED, or UNHEALTHY unless the Supervisor is then RUNNING and READY |
 | ERROR | FAILED, with the messages and the control plane components that did not pass |
 | READY at another version | UNKNOWN: after the upgrade ran, or after 10 polls when it never started |
 
-It tolerates 120 consecutive errors (about an hour).
+It tolerates 120 consecutive errors (about an hour). Every result has the last
+`upgrade_progress`. A STALLED result also has the WCP upgrade task, the hosts, the vLCM tasks
+since the upgrade started and `blockers`, as `supervisor_status` shows them. vCenter keeps
+retrying a failed apply while the upgrade stays INPROGRESS, so STALLED does not mean the
+upgrade stopped: it means it will not finish until the cause is fixed.
+
+`supervisor_wait_precheck` also returns `host_warnings`: the host blockers above, which vCenter's
+precheck does not check. `supervisor_upgrade` lists them in its approval.
 
 ## Write (ESX images, ask for approval first)
 
