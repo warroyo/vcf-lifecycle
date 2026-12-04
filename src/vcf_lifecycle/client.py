@@ -414,6 +414,17 @@ class VcenterClient:
         resp = await self._request("POST", path, json=body, params=params or None)
         return resp.json() if resp.content else None
 
+    async def put(self, path: str, body: dict[str, Any]) -> Any:
+        resp = await self._request("PUT", path, json=body)
+        return resp.json() if resp.content else None
+
+    async def patch(self, path: str, body: dict[str, Any]) -> Any:
+        resp = await self._request("PATCH", path, json=body)
+        return resp.json() if resp.content else None
+
+    async def delete(self, path: str) -> None:
+        await self._request("DELETE", path)
+
 
 class NsxClient:
     """NSX Manager API client: basic auth on every call."""
