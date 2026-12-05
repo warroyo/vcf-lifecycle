@@ -166,15 +166,18 @@ One cluster at a time, at the export's build and import rows.
 
 1. `esx_image_status` (domain, target ESX build). Show the cluster's current image: base image,
    vendor add-on, components, hardware support, the hosts' installed ESX, its compliance, and
-   any open draft. Report the
-   depot sync state, failed UMDS sync tasks and read `errors`. If `library_images` has an image
+   any open draft. Report SDDC Manager's depot sync state (`sddc_depot_sync`; it is not
+   vLCM's), vLCM's enabled depots (`vlcm_depots`), failed UMDS sync tasks and read `errors`. If `library_images` has an image
    at the target, ask the user whether to import that one (step 7 with `vcenter_image_id`)
    instead of building one.
 2. If `target_in_depot` is false: the ESX (HOST) bundle of the target must be downloaded in
    SDDC Manager first. If `esx_bundles` shows it not SUCCESSFUL (the UI calls PENDING
    "Available"), ask to run `sddc_download` with its id -> `sddc_wait_download`. Then ask to run
-   `esx_depot_sync` (domain, target) -> `sddc_wait`, and call `esx_image_status` again.
-   Still missing: stop and report it.
+   `esx_depot_sync` (domain, target) -> `sddc_wait`. Whatever the UMDS sync's status (a
+   FAILED sync can still have brought the content in), ask to run `esx_vlcm_sync` (domain,
+   target), then call `esx_image_status` again. Only if `target_in_depot` is still false:
+   stop and report it, with the UMDS failure if there was one. If the bundle is already
+   SUCCESSFUL and only vLCM is behind, `esx_vlcm_sync` alone is enough.
 3. If the image has a vendor add-on, components or hardware support, show the versions the
    depot holds of each (`add_on_in_depot`, `components_in_depot`) and ask the user whether to
    keep them or which new versions to use. Never pick an add-on or component version yourself.

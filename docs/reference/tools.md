@@ -9,7 +9,7 @@
 | SDDC Manager | SDDC Manager | `sddc_precheck`, `sddc_upgrade`, `sddc_wait` |
 | NSX Managers | SDDC Manager | `nsx_backup`, `nsx_backup_wait`, `sddc_precheck`, `sddc_upgrade_nsx` stage `manager`, `sddc_wait` |
 | vCenter | SDDC Manager | `vcenter_backup`, `vcenter_backup_wait`, `sddc_precheck`, `sddc_upgrade_vcenter`, `sddc_wait` |
-| ESX cluster image, before the ESX upgrade | SDDC Manager; vCenter only for the build | `esx_image_status`, `esx_depot_sync`, `esx_image_build`, `esx_image_wait`, `esx_image_import`, `sddc_wait` |
+| ESX cluster image, before the ESX upgrade | SDDC Manager; vCenter only for the build | `esx_image_status`, `esx_depot_sync`, `esx_vlcm_sync`, `esx_image_build`, `esx_image_wait`, `esx_image_import`, `sddc_wait` |
 | ESX, one image-based cluster at a time | SDDC Manager | `sddc_precheck`, `sddc_upgrade_esx`, `sddc_wait` |
 | NSX Edges and finalize | SDDC Manager | `sddc_upgrade_nsx` stage `dataplane`, `sddc_wait` |
 | Avi Load Balancer | Avi controller | `avi_backup`, `avi_precheck`, `avi_upgrade`, `avi_wait` |
@@ -70,7 +70,7 @@ release.
 
 | Tool | Returns |
 | - | - |
-| `esx_image_status(domain_id, target_version)` | From SDDC Manager: each image-based cluster's hosts with their installed ESX (`/v1/clusters`, `/v1/hosts`) and its image compliance (`GET /v1/clusters/{id}/image-compliance`; `NOT_COMPUTED` while SDDC Manager answers 404), SDDC Manager's cluster images (`/v1/personalities`) and vCenter's image library (`POST /v1/vcenters/repository-images/queries`) with whether each is at the target, the target's ESX (HOST) bundle with its download status (`/v1/bundles`, as `esx_bundles`), the depot sync state (`/v1/system/settings/depot/depot-sync-info`) and the last five failed UMDS sync tasks. From vCenter, because SDDC Manager has no read of them: each cluster's desired image (`/api/esx/settings/clusters/{cluster}/software`: base image, vendor add-on, components, hardware support, solutions) with whether it is at `target_version`, whether the target base image is in the vLCM depot with the newest five there, the depot versions of each add-on and component, and open image drafts. Failed reads are listed in `errors` |
+| `esx_image_status(domain_id, target_version)` | From SDDC Manager: each image-based cluster's hosts with their installed ESX (`/v1/clusters`, `/v1/hosts`) and its image compliance (`GET /v1/clusters/{id}/image-compliance`; `NOT_COMPUTED` while SDDC Manager answers 404), SDDC Manager's cluster images (`/v1/personalities`) and vCenter's image library (`POST /v1/vcenters/repository-images/queries`) with whether each is at the target, the target's ESX (HOST) bundle with its download status (`/v1/bundles`, as `esx_bundles`), SDDC Manager's own depot sync state (`/v1/system/settings/depot/depot-sync-info`, as `sddc_depot_sync`; it says nothing about vLCM's depots) and the last five failed UMDS sync tasks, with `umds_sync_note` when there are any. From vCenter, because SDDC Manager has no read of them: each cluster's desired image (`/api/esx/settings/clusters/{cluster}/software`: base image, vendor add-on, components, hardware support, solutions) with whether it is at `target_version`, whether the target base image is in the vLCM depot with the newest five there, the depot versions of each add-on and component, open image drafts, vLCM's online depots (`GET /api/esx/settings/depots/online`, as `vlcm_depots`: `id`, `location`, `enabled`, `description`, `owner`, enabled first) and vLCM's scheduled depot sync (`GET /api/esx/settings/depots/sync-schedule`, as `vlcm_sync_schedule`; vCenter exposes no last sync time). Failed reads are listed in `errors` |
 
 `target_version` is the ESX build, as vCenter and SDDC Manager write it, for example
 `9.1.2.0.25946735`.
@@ -193,20 +193,33 @@ precheck does not check. `supervisor_upgrade` lists them in its approval.
 
 Everything SDDC Manager's API can do goes through SDDC Manager. SDDC Manager 9.1 has no
 operation that composes an image and no read of a cluster's desired image
-(`/v1/upgradables/domains/{id}/clusters` returns no `softwareInfo`), so `esx_image_build`, and
-`esx_image_import` for its version check, use vCenter (`/api/esx/settings`,
+(`/v1/upgradables/domains/{id}/clusters` returns no `softwareInfo`), and no sync of vLCM's
+depots, so `esx_image_build`, `esx_vlcm_sync`, and `esx_image_import` for its version check,
+use vCenter (`/api/esx/settings`,
 logged in to with `VCF_VCENTER_USERNAME`); the SDDC Manager cluster is matched to the vCenter
 cluster by name (`GET /api/vcenter/cluster?names=`).
 
 | Tool | Through | Requests |
 | - | - | - |
 | `esx_depot_sync(domain_id, target_version=None)` | SDDC Manager | `PATCH /v1/system/host-bundle-depot` `{"action": "SYNC"}` (UMDS sync) |
+| `esx_vlcm_sync(domain_id, target_version=None)` | vCenter | `POST /api/esx/settings/depots?action=sync&vmw-task=true` `{}`; then `GET /api/cis/tasks/{task}` until it ends |
 | `esx_image_build(domain_id, cluster_id, target_version, add_on=None, components=None, accept_warnings=False)` | vCenter | `POST /clusters/{cluster}/software/drafts`; `PUT .../drafts/{draft}/software/base-image` `{"version"}`; with `add_on`, `PUT .../software/add-on` `{"name", "version"}`; with `components`, `PATCH .../software/components` `{"components_to_set"}`; `POST .../drafts/{draft}?action=validate&vmw-task=true`; then `POST .../drafts/{draft}?action=commit&vmw-task=true` `{"message"}`, or `DELETE .../drafts/{draft}` |
-| `esx_image_import(domain_id, name, cluster_id=None, vcenter_image_id=None, expected_version=None)` | SDDC Manager | `POST /v1/personalities` `{"name", "uploadMode": "REFERRED", "uploadSpecReferredMode": {"vCenterId", "clusterId", "clusterMorId"}}`, or `{"vCenterId", "vCenterImageId"}` for an image of vCenter's image library |
+| `esx_image_import(domain_id, name, cluster_id=None, vcenter_image_id=None, expected_version=None)` | SDDC Manager | `POST /v1/personalities` `{"name", "uploadMode": "REFERRED", "uploadSpecReferredMode": {"vCenterId", "clusterId"}}`, or `{"vCenterId", "vCenterImageId"}` for an image of vCenter's image library |
 
 `esx_depot_sync` runs SDDC Manager's UMDS sync of its ESX host bundle depot, which vCenter's
 vLCM depot is served from. The ESX (HOST) bundle of the target is downloaded first. It returns
-an SDDC task id for `sddc_wait`; a 409 means a sync is already running.
+an SDDC task id for `sddc_wait`; a 409 means a sync is already running. The UMDS sync fills
+SDDC Manager's patch store only: vLCM reads several depots and does not see the new content
+until its own sync, so follow it with `esx_vlcm_sync` whatever its status. A UMDS sync can end
+FAILED and still have updated the patch store (a VVS compatibility bundle 404 alone does not
+stop the ESX metadata download; the real messages are only in UMDS's command output on SDDC
+Manager), so `sddc_wait` adds a `next` hint to a failed UMDS task and `esx_image_status` an
+`umds_sync_note`.
+
+`esx_vlcm_sync` is the vSphere Client's Lifecycle Manager > Actions > Sync Updates. It waits for
+the vCenter task inside the call (up to 90 polls) and returns its status, start and end times,
+errors and warnings, the newest five base images in the depot and, with `target_version`,
+whether the target is now there (`target_in_depot: true|false`). It changes no image or host.
 
 `esx_image_build` keeps the cluster's add-on, components, solutions and hardware support, and
 replaces only the base image, unless the user names a new add-on or components. It waits for
@@ -217,12 +230,14 @@ The commit changes the cluster's desired image, so the hosts are non-compliant u
 `sddc_upgrade_esx` remediates them. The approval says so. Nothing here remediates.
 
 `esx_image_import` reads the cluster's desired image from vCenter, or a library image from
-SDDC Manager's repository images query. `clusterId` is the SDDC Manager cluster id and
-`clusterMorId` the vCenter one, as the 9.1 `PersonalityUploadSpecReferred` documents them.
+SDDC Manager's repository images query. It sends exactly one source with `vCenterId`:
+`clusterId` (the SDDC Manager cluster id) or `vCenterImageId`. SDDC Manager 9.1.2 accepts a
+REFERRED spec only when exactly one of `clusterId`, `clusterMorId` and `vCenterImageId` is set,
+and rejects more than one with `PERSONALITY_UPLOAD_SPEC_INVALID_DATA`.
 
 Refusals, checked before asking for approval:
 
-- All: an SDDC Manager task or upgrade is running.
+- All but `esx_vlcm_sync`: an SDDC Manager task or upgrade is running.
 - `esx_depot_sync`: `target_version` is already in vCenter's depot, or its ESX (HOST) bundle is not downloaded yet (download it with `sddc_download`, follow it with `sddc_wait_download`).
 - `esx_image_build`: the cluster is not in the domain, not image based or not ACTIVE; vCenter
   does not have exactly one cluster of that name; its image already has the target; the target

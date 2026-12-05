@@ -45,6 +45,21 @@ LIBRARY = {
     "repositoryImageId": {"vCenterImageId": "img-77", "vCenterId": "vc-1"},
     "repositoryImageSoftware": {"baseImage": {"version": TGT}, "components": []},
 }
+SDDC_DEPOT = "https://sddcm.test/vmware/vcf/umds/patch-store/hostupdate/index.xml"
+ONLINE = {
+    "vcf-main": {
+        "description": "vSphere ESXi patches via VCF Depot",
+        "ownerdata": "fleet_esx_depot",
+        "location": "http://localhost:1080/depot/PROD/COMP/ESX_HOST/main/vmw-depot-index.xml",
+        "enabled": False,
+    },
+    "sddc": {
+        "description": "SDDC Manager Unified Depot",
+        "ownerdata": "sddc_manager_esx_depot",
+        "location": SDDC_DEPOT,
+        "enabled": True,
+    },
+}
 QUERY_RUNNING = {
     "errors": [],
     "queryInfo": {"queryId": "q-1", "completed": False, "processing": True},
@@ -129,6 +144,15 @@ def setup(
         [{"name": "DEL-ESXi", "versions": [{"version": "910.A00"}, {"version": "912.A00"}]}],
     )
     get(f"{ES}/depot-content/components", [{"name": "nvme-drv", "versions": [{"version": "1.0"}]}])
+    get(f"{ES}/depots/online", ONLINE)
+    get(
+        f"{ES}/depots/sync-schedule",
+        {"schedule": {"type": "DAILY", "hour": 20, "minute": 40}, "enabled": True},
+    )
+    get(
+        f"{VC}/api/cis/tasks/sync-1",
+        {"status": "SUCCEEDED", "start_time": "t0", "end_time": "t1"},
+    )
     get(
         f"{SDDC}/clusters/cl-1/image-compliance",
         {
@@ -174,6 +198,9 @@ def setup(
             return_value=httpx.Response(202, json={"id": "task-5", "status": "IN_PROGRESS"})
         ),
         "queries": queries,
+        "vlcm_sync": mock.post(f"{ES}/depots", params={"action": "sync"}).mock(
+            return_value=httpx.Response(202, json="sync-1")
+        ),
         "import": mock.post(f"{SDDC}/personalities").mock(
             return_value=httpx.Response(202, json={"id": "task-9", "status": "IN_PROGRESS"})
         ),
@@ -220,8 +247,18 @@ async def test_status_reads_sddc_manager_first(mock, server):
     assert row["components_in_depot"] == {"nvme-drv": ["1.0"]}
     assert row["drafts"] == []
     assert out["target_in_depot"] is False
-    assert out["depot_sync"]["syncStatus"] == "SUCCEEDED"
+    assert out["sddc_depot_sync"]["syncStatus"] == "SUCCEEDED"
     assert out["umds_sync_failures"][0]["errors"] == ["Failed to execute UMDS command"]
+    assert "esx_vlcm_sync" in out["umds_sync_note"]
+    assert [d["id"] for d in out["vlcm_depots"]] == ["sddc", "vcf-main"]
+    assert out["vlcm_depots"][0] == {
+        "id": "sddc",
+        "location": SDDC_DEPOT,
+        "enabled": True,
+        "description": "SDDC Manager Unified Depot",
+        "owner": "sddc_manager_esx_depot",
+    }
+    assert out["vlcm_sync_schedule"]["schedule"]["type"] == "DAILY"
     assert out["sddc_images"][0]["at_target"] is False
     lib = out["library_images"][0]
     assert lib["vcenter_image_id"] == "img-77" and lib["at_target"] is True
@@ -342,9 +379,43 @@ async def test_depot_sync_runs_sddc_umds_sync(mock, server):
     text = await call(
         server, "esx_depot_sync", {"domain_id": DOMAIN, "target_version": TGT}, seen=seen
     )
-    assert "task-5" in text and "sddc_wait" in text
+    assert "task-5" in text and "sddc_wait" in text and "esx_vlcm_sync" in text
     assert json.loads(routes["sync"].calls[0].request.content) == {"action": "SYNC"}
     assert "UMDS" in seen[0] and "SUCCEEDED" in seen[0]
+
+
+async def test_vlcm_sync_runs_task_and_reports_depot(mock, server):
+    routes = setup(mock)
+    # The base image list is read before the approval and again after the sync.
+    route = mock.get(f"{ES}/depot-content/base-images")
+    route.mock(
+        side_effect=lambda _: httpx.Response(
+            200,
+            json=[{"version": CUR}]
+            + ([{"version": TGT}] if routes["vlcm_sync"].call_count else []),
+        )
+    )
+    seen = []
+    text = await call(
+        server, "esx_vlcm_sync", {"domain_id": DOMAIN, "target_version": TGT}, seen=seen
+    )
+    assert routes["vlcm_sync"].call_count == 1
+    req = routes["vlcm_sync"].calls[0].request
+    assert req.url.params["vmw-task"] == "true"
+    assert "finished SUCCEEDED" in text and "target_in_depot: true" in text
+    assert f"ESX {TGT} is not in vLCM's depot" in seen[0] and SDDC_DEPOT in seen[0]
+
+
+async def test_vlcm_sync_target_still_missing(mock, server):
+    setup(mock)
+    text = await call(server, "esx_vlcm_sync", {"domain_id": DOMAIN, "target_version": TGT})
+    assert "target_in_depot: false" in text and CUR in text
+
+
+async def test_vlcm_sync_declined_sends_nothing(mock, server):
+    routes = setup(mock)
+    text = await call(server, "esx_vlcm_sync", {"domain_id": DOMAIN}, action="decline")
+    assert "not started" in text and routes["vlcm_sync"].call_count == 0
 
 
 async def test_depot_sync_already_running(mock, server):
@@ -408,7 +479,7 @@ async def test_import_cluster_image_through_sddc_manager(mock, server):
     assert json.loads(routes["import"].calls[0].request.content) == {
         "name": "esx-912",
         "uploadMode": "REFERRED",
-        "uploadSpecReferredMode": {"vCenterId": "vc-1", "clusterId": "cl-1", "clusterMorId": MOID},
+        "uploadSpecReferredMode": {"vCenterId": "vc-1", "clusterId": "cl-1"},
     }
 
 
