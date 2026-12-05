@@ -46,3 +46,12 @@ titles vary between exports.
 
 A title that matches no component, or more than one, becomes a manual step, and the skill asks
 you about it.
+
+## What the skill shows
+
+Before it changes anything, the skill reads the live state and shows the whole run as one
+table, one row per step of the export, in the export's order. Below the table it lists what it
+will do in SDDC Manager, every place the export and the live state disagree (the live state
+wins), the export's warnings, and the questions you must answer before it starts.
+
+![The run plan for a VCF 9.1.x to 9.1.2 export: Fleet Lifecycle, Avi, SDDC Manager, NSX, vCenter, ESX and manual rows, with the export mismatches listed below](../images/run-plan.png)
