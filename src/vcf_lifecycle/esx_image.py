@@ -1,4 +1,4 @@
-"""ESX cluster images before an ESX upgrade: a read, three approval-gated writes and a wait.
+"""ESX cluster images before an ESX upgrade: a read, four approval-gated writes and a wait.
 
 The steps the Upgrade Planner export calls "Build ESX image in vCenter" and "Importing Images
 for Lifecycle". Everything SDDC Manager's 9.1 API can do goes through it:
@@ -19,6 +19,8 @@ of drafts. Only the build and those reads use the vCenter API (vSphere Lifecycle
 
 - `GET  /api/esx/settings/clusters/{cluster}/software`: the cluster's desired image
 - `GET  /api/esx/settings/depot-content/{base-images,add-ons,components}`
+- `GET  /api/esx/settings/depots/online`, `.../depots/sync-schedule`: vLCM's depots
+- `POST /api/esx/settings/depots?action=sync&vmw-task=true`: vLCM's depot sync
 - `GET|POST /api/esx/settings/clusters/{cluster}/software/drafts`: list, create
 - `PUT  .../drafts/{draft}/software/base-image` `{"version"}`, `.../software/add-on`
   `{"name", "version"}`, `PATCH .../software/components` `{"components_to_set"}`
@@ -44,10 +46,11 @@ from mcp.types import InputRequiredResult
 from . import guards
 from .backup import domain_vcenter
 from .client import BackupError, SddcClient, SddcError, VcenterClient
-from .sddc import _confirm, _started
+from .sddc import UMDS_PARTIAL, _confirm, _started, _umds_task
 
 SETTINGS = "/api/esx/settings"
 DEPOT = f"{SETTINGS}/depot-content"
+DEPOTS = f"{SETTINGS}/depots"
 TASKS = "/api/cis/tasks"
 REPO_QUERIES = "/vcenters/repository-images/queries"
 READ_ERRORS = (BackupError, SddcError, httpx.HTTPError, ValueError, KeyError, TypeError)
@@ -159,6 +162,23 @@ def _task_messages(task: dict[str, Any]) -> dict[str, list[str]]:
     if isinstance(err, dict):
         out["errors"] += [_msg(m) for m in err.get("messages") or []]
     return out
+
+
+def _online_depots(depots: Any) -> list[dict[str, Any]]:
+    """vLCM's online depots (a map of depot id to summary), enabled ones first."""
+    items = depots.items() if isinstance(depots, dict) else []
+    rows = [
+        {
+            "id": k,
+            "location": d.get("location"),
+            "enabled": d.get("enabled"),
+            "description": d.get("description"),
+            "owner": d.get("ownerdata") or d.get("owner"),
+        }
+        for k, d in items
+        if isinstance(d, dict)
+    ]
+    return sorted(rows, key=lambda r: (r["enabled"] is not True, str(r["location"])))
 
 
 def _brief_draft(draft_id: str, d: dict[str, Any]) -> str:
@@ -303,11 +323,13 @@ def register_esx_image(
         9.1.2.0.25946735) needs. From SDDC Manager: each image-based cluster's hosts with
         their installed ESX and its image compliance (once SDDC Manager computed it), the
         cluster images in SDDC Manager and in vCenter's image library with whether each is at
-        the target, the depot sync state and failed UMDS sync tasks. From vCenter, which SDDC
-        Manager cannot read: each cluster's desired image (base image, vendor add-on,
-        components, hardware support, solutions), whether the target base image is in the
-        vLCM depot, which versions the depot holds of each add-on and component, and open
-        image drafts. `esx_bundles` is SDDC Manager's ESX (HOST) bundle of the target with its
+        the target, SDDC Manager's own depot sync state (`sddc_depot_sync`, not vLCM's) and
+        failed UMDS sync tasks. From vCenter, which SDDC Manager cannot read: each cluster's
+        desired image (base image, vendor add-on, components, hardware support, solutions),
+        whether the target base image is in the vLCM depot, which versions the depot holds of
+        each add-on and component, open image drafts, vLCM's online depots (`vlcm_depots`) and
+        its scheduled depot sync (`vlcm_sync_schedule`; vCenter exposes no last sync time).
+        vLCM only sees new depot content after its own sync: esx_vlcm_sync. `esx_bundles` is SDDC Manager's ESX (HOST) bundle of the target with its
         download status: until it is SUCCESSFUL no depot sync brings the target into vCenter's
         depot. Failed reads are listed in `errors`."""
         s = get_sddc()
@@ -319,10 +341,12 @@ def register_esx_image(
             "sddc_images": [],
             "library_images": [],
             "esx_bundles": [],
-            "depot_sync": None,
+            "sddc_depot_sync": None,
             "umds_sync_failures": [],
             "target_in_depot": None,
             "depot_base_images": [],
+            "vlcm_depots": [],
+            "vlcm_sync_schedule": None,
             "errors": errors,
         }
         try:
@@ -343,7 +367,7 @@ def register_esx_image(
         except READ_ERRORS as e:
             errors.append(f"SDDC Manager bundles: {e}")
         try:
-            out["depot_sync"] = await s.get("/system/settings/depot/depot-sync-info")
+            out["sddc_depot_sync"] = await s.get("/system/settings/depot/depot-sync-info")
         except READ_ERRORS as e:
             errors.append(f"SDDC Manager depot sync info: {e}")
         try:
@@ -356,9 +380,10 @@ def register_esx_image(
                     "errors": [_msg((e or {}).get("message")) for e in t.get("errors") or []][:3],
                 }
                 for t in await s.tasks()
-                if "UMDS" in f"{t.get('name')} {t.get('type')}".upper()
-                and "FAIL" in str(t.get("status") or "").upper()
+                if _umds_task(t) and "FAIL" in str(t.get("status") or "").upper()
             ][:5]
+            if out["umds_sync_failures"]:
+                out["umds_sync_note"] = UMDS_PARTIAL
         except READ_ERRORS as e:
             errors.append(f"SDDC Manager tasks: {e}")
         try:
@@ -428,6 +453,11 @@ def register_esx_image(
         except READ_ERRORS as e:
             errors.append(f"vCenter depot: {e}")
             return out
+        try:
+            out["vlcm_depots"] = _online_depots(await v.get(f"{DEPOTS}/online"))
+            out["vlcm_sync_schedule"] = await v.get(f"{DEPOTS}/sync-schedule")
+        except READ_ERRORS as e:
+            errors.append(f"vCenter vLCM depots: {e}")
         for row in out["clusters"]:
             moid = moids.get(str(row["name"]))
             if not moid:
@@ -456,8 +486,11 @@ def register_esx_image(
         approves, the depot vCenter's vSphere Lifecycle Manager reads base images from. The
         ESX (HOST) bundle of the target is downloaded with sddc_download first. With
         target_version, refused when it is already in vCenter's depot or while its ESX bundle
-        is not downloaded. Returns the SDDC task id: follow it
-        with sddc_wait, then esx_image_status."""
+        is not downloaded. Returns the SDDC task id: follow it with sddc_wait, then
+        esx_vlcm_sync (vLCM does not reload its depots on its own until its daily sync), then
+        esx_image_status. A UMDS sync that ends FAILED can still have updated the patch store:
+        a VVS (compatibility data) 404 alone does not stop the ESX metadata download, so run
+        esx_vlcm_sync and esx_image_status before deciding the target is missing."""
         s = get_sddc()
         try:
             refusal = guards.sddc_nothing_running(await s.tasks(), await s.upgrades())
@@ -503,7 +536,10 @@ def register_esx_image(
                 f"The depot sync request failed after it was sent ({type(e).__name__}: {e}). "
                 "It may have started. Check esx_image_status."
             )
-        return _started("UMDS depot sync", resp)
+        return (
+            _started("UMDS depot sync", resp)
+            + " Then run esx_vlcm_sync, whatever the status, and esx_image_status."
+        )
 
     # ---- build ------------------------------------------------------------------------
 
@@ -515,6 +551,82 @@ def register_esx_image(
                 return task
             await asyncio.sleep(poll_interval)
         return {"status": "TIMEOUT"}
+
+    @mcp.tool
+    async def esx_vlcm_sync(
+        domain_id: str, ctx: Context, target_version: str | None = None
+    ) -> str | InputRequiredResult:
+        """Sync vCenter's vSphere Lifecycle Manager depots after the user approves (the vSphere
+        Client's Lifecycle Manager > Actions > Sync Updates), so vLCM sees content that landed
+        in its depots since its last sync, such as a base image esx_depot_sync brought into
+        SDDC Manager's patch store. Waits for the vCenter task, then returns its status and
+        messages, whether target_version (if given) is now in the depot and the newest base
+        images there. Changes no cluster image or host."""
+        try:
+            vc, refusal = await domain_vcenter(get_sddc(), domain_id)
+            if refusal:
+                return refusal
+            v = get_vcenter(vc["fqdn"])
+            before = await base_images(v)
+            depots = _online_depots(await v.get(f"{DEPOTS}/online"))
+            enabled = [str(d["location"]) for d in depots if d["enabled"] is True]
+            stop = await _confirm(
+                ctx,
+                "vLCM depot sync",
+                f"Approve a vSphere Lifecycle Manager depot sync on vCenter {vc['fqdn']} "
+                f"(domain {vc['domain_name']})?\n"
+                + (
+                    f"ESX {target_version} is "
+                    + ("already" if target_version in before else "not")
+                    + " in vLCM's depot.\n"
+                    if target_version
+                    else ""
+                )
+                + f"Enabled online depots: {', '.join(enabled) or 'none'}\n"
+                "The sync only reloads depot content. No cluster image or host changes.",
+            )
+            if stop is not None:
+                return stop
+        except READ_ERRORS as e:
+            return f"vLCM depot sync not started, a check failed: {e}"
+        try:
+            task_id = str(await v.post(DEPOTS, {}, action="sync", **TASK))
+        except (BackupError, httpx.HTTPError) as e:
+            return f"vCenter rejected the vLCM depot sync, or the request failed: {e}"
+        try:
+            task = await run_task(v, task_id)
+            bases = await base_images(v)
+        except (BackupError, httpx.HTTPError) as e:
+            return (
+                f"vLCM depot sync started (vCenter task {task_id}), but reading its result "
+                f"failed: {e}. Check esx_image_status."
+            )
+        status = str(task.get("status") or "")
+        notes = _task_messages(task)
+        newest = ", ".join(sorted(bases, reverse=True)[:5]) or "nothing"
+        lines = [
+            f"vLCM depot sync (vCenter task {task_id}) "
+            + (
+                "did not finish in time; it may still be running."
+                if status == "TIMEOUT"
+                else f"finished {status or 'without status'}."
+            ),
+            f"Started {task.get('start_time')}, ended {task.get('end_time')}.",
+        ]
+        if notes["errors"]:
+            lines.append(f"Errors: {notes['errors']}")
+        if notes["warnings"]:
+            lines.append(f"Warnings: {notes['warnings']}")
+        lines.append(f"Newest base images in vLCM's depot: {newest}.")
+        if target_version:
+            lines.append(
+                f"target_in_depot: true. ESX {target_version} is in vLCM's depot."
+                if target_version in bases
+                else f"target_in_depot: false. ESX {target_version} is still not in vLCM's "
+                "depot: check that its ESX (HOST) bundle is downloaded and esx_depot_sync "
+                "brought it into SDDC Manager's patch store, and that the depots above serve it."
+            )
+        return "\n".join(lines)
 
     @mcp.tool
     async def esx_image_build(
@@ -765,7 +877,9 @@ def register_esx_image(
                     return refusal or "Refused: no vCenter."
                 img = _image(await v.get(_software_path(moid)) or {})
                 what = f"the image of cluster {cluster.get('name')}"
-                source = {"vCenterId": vc.get("id"), "clusterId": cluster_id, "clusterMorId": moid}
+                # Exactly one source: SDDC Manager rejects clusterId with clusterMorId as
+                # ambiguous (PERSONALITY_UPLOAD_SPEC_INVALID_DATA).
+                source = {"vCenterId": vc.get("id"), "clusterId": cluster_id}
             else:
                 vc, refusal = await domain_vcenter(s, domain_id)
                 if refusal:

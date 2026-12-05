@@ -111,8 +111,12 @@ or to an image of vCenter's image library.
 Everything else goes through SDDC Manager: the hosts' installed ESX, image compliance, SDDC
 Manager's cluster images, the image library (SDDC Manager's repository images query), the depot
 sync state, the UMDS depot sync and the import. SDDC Manager 9.1 has no operation that composes
-an image, and no read of a cluster's desired image, the vLCM depot contents or drafts, so the
-build and those reads use the vCenter API.
+an image, no read of a cluster's desired image, the vLCM depot contents or drafts, and no sync
+of vLCM's depots, so the build, `esx_vlcm_sync` and those reads use the vCenter API.
+
+Two depot syncs are involved. SDDC Manager's UMDS sync (`esx_depot_sync`) fills SDDC Manager's
+patch store, which is one of the online depots vLCM reads. vLCM only sees new content in any of
+its depots after its own sync, which otherwise runs once a day; `esx_vlcm_sync` runs it now.
 
 The tool keeps the vendor add-on and components as they are. It does not decide whether they
 fit the new base image; vLCM's validation does, and the tool commits nothing that fails it. A
@@ -120,8 +124,9 @@ new add-on or component version is the user's choice.
 
 `esx_image_status` has run against a live 9.1.2 SDDC Manager and vCenter. The vCenter draft
 paths come from that vCenter's vAPI metadata, and the SDDC Manager writes follow the 9.1.1 API
-reference. The draft, the commit, the UMDS sync and the import have only run against mocked
-HTTP.
+reference. The import's REFERRED body with `vCenterId` and `clusterId` was accepted by a live 9.1.2 SDDC
+Manager, and a vLCM depot sync through the same vCenter API was run by hand; the draft, the
+commit and the UMDS sync have only run against mocked HTTP.
 
 ## Avi Load Balancer
 

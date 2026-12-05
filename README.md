@@ -32,7 +32,7 @@ The tools for each component are in [tools](docs/reference/tools.md#tools-by-com
 4. At an Avi step the skill pauses for you to check interoperability and upload the image.
 5. At a Supervisor step it pauses for you to check VKS and VKr interoperability, then runs
    vCenter's Supervisor precheck and upgrade.
-6. Before the ESX upgrade it can sync SDDC Manager's ESX depot, build the cluster's new image
+6. Before the ESX upgrade it can sync SDDC Manager's ESX depot and vCenter's vLCM depots, build the cluster's new image
    in vSphere Lifecycle Manager and import it into SDDC Manager, after you approve.
 7. Before the NSX and vCenter upgrades it shows the age of the last backup and can take a new
    one, to SDDC Manager's backup location by default.

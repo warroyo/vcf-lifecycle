@@ -38,6 +38,19 @@ async def test_wait_fails(mock, make_client):
     assert out["recent_errors"] == ["boom"]
 
 
+async def test_wait_failed_umds_sync_points_to_vlcm_sync(mock, make_client):
+    mock.get(f"{SDDC}/tasks/t1").mock(
+        side_effect=[task("FAILED", name="Downloading Esx metadata via UMDS")]
+    )
+    out = await wait(make_client)
+    assert out["status"] == "FAILED" and "esx_vlcm_sync" in out["next"]
+
+
+async def test_wait_failed_other_task_has_no_umds_hint(mock, make_client):
+    mock.get(f"{SDDC}/tasks/t1").mock(side_effect=[task("FAILED")])
+    assert "next" not in await wait(make_client)
+
+
 async def test_wait_completed_with_warning_is_terminal_and_reports_messages(mock, make_client):
     mock.get(f"{SDDC}/tasks/t1").mock(side_effect=[task("COMPLETED_WITH_WARNING")])
     out = await wait(make_client)

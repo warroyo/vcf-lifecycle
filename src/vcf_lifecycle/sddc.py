@@ -161,6 +161,18 @@ async def _confirm(ctx: Context, what: str, message: str) -> str | InputRequired
     return None
 
 
+def _umds_task(t: dict[str, Any]) -> bool:
+    return "UMDS" in f"{t.get('name')} {t.get('type')}".upper()
+
+
+UMDS_PARTIAL = (
+    "A failed UMDS sync can still have updated SDDC Manager's patch store: a VVS "
+    "(compatibility data) download error such as an HTTP 404 alone does not stop the ESX "
+    "metadata download. Run esx_vlcm_sync, then check target_in_depot in esx_image_status, "
+    "before deciding the target is missing."
+)
+
+
 def _started(what: str, resp: Any) -> str:
     task_id = resp.get("id") if isinstance(resp, dict) else None
     if not isinstance(task_id, str):
@@ -750,6 +762,8 @@ def register_sddc(
             out = {**_brief_task(t), "summary": f"{t.get('name')} finished {status}."}
             if guards.sddc_status(status) not in guards.SDDC_SUCCESS:
                 out.update(_recent(t))
+                if _umds_task(t):
+                    out["next"] = UMDS_PARTIAL
             return out
 
         return await _poll({"task_id": task_id}, lambda: c.task(task_id), step, progress)
